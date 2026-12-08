@@ -35,5 +35,10 @@ and use its `requirements.txt`. Start a new Pi session or run `/reload` afterwar
 
 ## Development
 
+Use Node 22.19.0 or later in the 22.x line, or Node 23.8.0 or later.
+The Pi SDK needs the built-in Zstandard support unavailable in Node 23.0–23.7.
+
 Run `npm ci --ignore-scripts` and `npm run verify`. On Windows the tests use the
-driver's read-only cursor command.
+driver's read-only cursor command. The Python driver tests run on Windows with
+`python -B -m unittest discover -s tests -p "test_*.py"` after installing
+`requirements.txt`.
