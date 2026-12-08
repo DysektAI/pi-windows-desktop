@@ -1,2 +1,39 @@
-# pi-windows-desktop
-Opt-in native Windows desktop tools and Python driver for the Pi coding agent
+# Pi Windows Desktop
+
+Opt-in desktop tools for Pi running natively on Windows. The package includes the
+Python driver. Pi on WSL and other non-Windows hosts registers no desktop tools
+or prompt hooks, even if the package is installed.
+
+## Install on Windows
+
+Use Python 3.11 or later. Ensure the `python` on the PATH used to launch Pi is the
+same interpreter where you install the requirements.
+
+If you use an older `pi-extensions` release, add `!extensions/windows-desktop/**`
+to its package extension filters before enabling this package. AI Agent Kit
+applies that filter automatically and preserves an explicit Git install.
+
+Run these commands in PowerShell to install the current pinned revision:
+
+```powershell
+$commit = (git ls-remote https://github.com/DysektAI/pi-windows-desktop.git HEAD) -split "\s+" | Select-Object -First 1
+pi install "git:github.com/DysektAI/pi-windows-desktop@$commit"
+python -m pip install -r "$HOME\.pi\agent\git\github.com\DysektAI\pi-windows-desktop\requirements.txt"
+```
+
+If you use a custom Pi profile, run `pi list` to find the installed package path
+and use its `requirements.txt`. Start a new Pi session or run `/reload` afterward.
+
+## Tools
+
+- `desktop_screenshot` captures a monitor and returns an image. Use a
+  vision-capable model for screenshot interpretation.
+- `mouse_click`, `mouse_move`, `mouse_drag`, `mouse_scroll`, and `get_cursor`
+  handle pointer input and position.
+- `type_text` and `press_hotkey` send keyboard input.
+- `list_windows` and `focus_window` discover and focus open windows.
+
+## Development
+
+Run `npm ci --ignore-scripts` and `npm run verify`. On Windows the tests use the
+driver's read-only cursor command.
