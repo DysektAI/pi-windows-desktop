@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import windowsDesktop from "../extensions/windows-desktop/index.js";
+import windowsDesktop from "../extensions/windows-desktop/index.ts";
 
 const expectedTools = [
   "desktop_screenshot", "mouse_click", "mouse_move", "mouse_drag", "mouse_scroll",
