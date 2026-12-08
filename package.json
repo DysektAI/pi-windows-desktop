@@ -15,10 +15,10 @@
     "url": "git+https://github.com/DysektAI/pi-windows-desktop.git"
   },
   "engines": {
-    "node": ">=22.19.0"
+    "node": "^22.19.0 || >=23.8.0"
   },
   "scripts": {
-    "test": "node --experimental-strip-types --test tests/windows-desktop.test.ts",
+    "test": "node --test tests/windows-desktop.test.ts",
     "typecheck": "tsc --pretty false",
     "verify": "npm run typecheck && npm test"
   },
