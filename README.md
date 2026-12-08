@@ -36,4 +36,6 @@ and use its `requirements.txt`. Start a new Pi session or run `/reload` afterwar
 ## Development
 
 Run `npm ci --ignore-scripts` and `npm run verify`. On Windows the tests use the
-driver's read-only cursor command.
+driver's read-only cursor command. The Python driver tests run on Windows with
+`python -B -m unittest discover -s tests -p "test_*.py"` after installing
+`requirements.txt`.

@@ -18,6 +18,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,8 +29,6 @@ const execFileAsync = promisify(execFile);
 const currentDir = typeof __dirname !== "undefined"
   ? __dirname
   : dirname(fileURLToPath(import.meta.url));
-
-import { existsSync } from "node:fs";
 
 const DRIVER_SCRIPT = existsSync(join(currentDir, "driver.py"))
   ? join(currentDir, "driver.py")
