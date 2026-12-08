@@ -18,7 +18,7 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "test": "node --test tests/windows-desktop.test.ts",
+    "test": "node --experimental-strip-types --test tests/windows-desktop.test.ts",
     "typecheck": "tsc --pretty false",
     "verify": "npm run typecheck && npm test"
   },
