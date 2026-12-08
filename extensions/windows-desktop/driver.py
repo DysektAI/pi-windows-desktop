@@ -9,6 +9,8 @@ Provides Win32 OS interaction:
 """
 
 import sys, os, io, json, base64, time, argparse, ctypes, ctypes.wintypes
+import struct
+
 import mss
 from PIL import Image
 
@@ -175,8 +177,7 @@ def mouse_scroll(delta_clicks, x=None, y=None):
     send_inputs([inp])
 
 def type_text(text, press_enter=False):
-    for char in text:
-        code = ord(char)
+    for (code,) in struct.iter_unpack("<H", text.encode("utf-16-le", "surrogatepass")):
         inp_down = INPUT(type=INPUT_KEYBOARD)
         inp_down.u.ki.wScan = code
         inp_down.u.ki.dwFlags = KEYEVENTF_UNICODE
@@ -271,15 +272,11 @@ def focus_window(target):
 
 def capture_screenshot(display_idx=0, max_dimension=None):
     with mss.mss() as sct:
-        monitors = sct.monitors
-        # monitors[0] is all monitors combined, monitors[1] is primary
-        target_monitor = None
-        if display_idx == 0 or display_idx == 1:
-            target_monitor = monitors[1]
-        elif display_idx < len(monitors):
-            target_monitor = monitors[display_idx]
-        else:
-            target_monitor = monitors[1]
+        # MSS index zero is the combined desktop. Put the primary physical monitor first.
+        monitors = sorted(sct.monitors[1:], key=lambda monitor: not monitor.get("is_primary", False))
+        if not 0 <= display_idx < len(monitors):
+            raise ValueError(f"Display index {display_idx} is out of range for {len(monitors)} monitors.")
+        target_monitor = monitors[display_idx]
 
         shot = sct.grab(target_monitor)
         img = Image.frombytes('RGB', shot.size, shot.bgra, 'raw', 'BGRX')
