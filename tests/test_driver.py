@@ -1,8 +1,12 @@
+import base64
 import importlib.util
+import io
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
+
+from PIL import Image, ImageMath
 
 path = Path(__file__).resolve().parents[1] / "extensions/windows-desktop/driver.py"
 spec = importlib.util.spec_from_file_location("desktop_driver", path)
@@ -30,6 +34,31 @@ class WindowsDesktopDriverTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     driver.capture_screenshot(index)
         self.assertEqual([call.args[0] for call in capture.grab.call_args_list], [primary, secondary])
+
+    def test_screenshot_uses_raw_pixels_without_image_math(self):
+        monitor = {"left": 0, "top": 0, "width": 4, "height": 2}
+        capture = MagicMock()
+        capture.monitors = [monitor, monitor]
+        capture.grab.return_value = SimpleNamespace(size=(4, 2), bgra=bytes([30, 20, 10, 0]) * 8)
+
+        for limit, expected in ((None, (4, 2)), (2, (2, 1))):
+            with self.subTest(limit=limit):
+                with (
+                    patch.object(driver.mss, "mss") as manager,
+                    patch.object(driver, "get_cursor_position", return_value=(0, 0)),
+                    patch.object(Image, "open") as decode,
+                    patch.object(ImageMath, "lambda_eval") as evaluate,
+                    patch.object(ImageMath, "unsafe_eval") as unsafe,
+                ):
+                    manager.return_value.__enter__.return_value = capture
+                    result = driver.capture_screenshot(max_dimension=limit)
+                    decode.assert_not_called()
+                    evaluate.assert_not_called()
+                    unsafe.assert_not_called()
+
+                with Image.open(io.BytesIO(base64.b64decode(result["image_b64"]))) as image:
+                    self.assertEqual((image.format, image.mode, image.size), ("PNG", "RGB", expected))
+                    self.assertEqual(image.getpixel((0, 0)), (10, 20, 30))
 
     def test_typing_uses_utf16_unicode_input_events(self):
         sent = []

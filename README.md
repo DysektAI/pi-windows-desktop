@@ -33,6 +33,14 @@ and use its `requirements.txt`. Start a new Pi session or run `/reload` afterwar
 - `type_text` and `press_hotkey` send keyboard input.
 - `list_windows` and `focus_window` discover and focus open windows.
 
+## Screenshot processing
+
+The driver reads raw display pixels from MSS, optionally resizes the RGB image,
+and writes PNG output. It does not decode supplied image files or use Pillow
+ImageMath. Keep this path free of ImageMath while the pinned Pillow version
+is affected by [GHSA-rr9w-vmjp-9cg9](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9).
+Upgrade the pin when a fixed release is available.
+
 ## Development
 
 Use Node 22.19.0 or later in the 22.x line, or Node 23.8.0 or later.
