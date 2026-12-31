@@ -33,6 +33,33 @@ and use its `requirements.txt`. Start a new Pi session or run `/reload` afterwar
 - `type_text` and `press_hotkey` send keyboard input.
 - `list_windows` and `focus_window` discover and focus open windows.
 
+## Desktop server for any agent
+
+`mcp/` holds a small Windows app that gives every MCP client the same desktop tools: T3 Code,
+Codex, Claude and others. One app runs, however many clients connect.
+
+- **One switch.** The Agents button on your screen, or Ctrl+Alt+End, turns access on or off. Off
+  means agents can neither look nor control. On means both, and the server never asks again.
+  It always starts off, and no tool can turn it on. A client may still have its own prompts.
+- **You can follow it.** The pointer glides to its target and rests there before a click. A light
+  blue outline means an agent is looking, a darker one that it is controlling. The outline does not
+  appear in screenshots and clicks pass through it.
+- **You can take over.** Move the mouse to stop a pointer action, or switch access off to stop anything.
+
+While access is on, any connected agent sees the whole screen, sends it to its AI provider, and can
+click and type as you. Text on a web page can try to mislead an agent, so switch access off when
+you are not watching.
+
+Install the requirements, then add this command to a client. It opens the app when needed:
+
+```text
+python C:\path\to\pi-windows-desktop\mcp\connect.py
+```
+
+Drag the button to move it. Right-click it to quit. Settings, the log and up to five recent
+screenshots are in `%USERPROFILE%\.agent-desktop`. Switching access off deletes the screenshots.
+Clients that only show text can ask for `as=file` and open the picture from there.
+
 ## Screenshot processing
 
 The driver reads raw display pixels from MSS, optionally resizes the RGB image,

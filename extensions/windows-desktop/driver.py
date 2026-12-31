@@ -139,6 +139,17 @@ def mouse_click(x, y, button='left', clicks=1):
         send_inputs([inp_down, inp_up])
         time.sleep(0.05)
 
+def mouse_button(button, down):
+    """Presses or releases a button where the pointer is."""
+    flags = {
+        'left': (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        'right': (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        'middle': (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    }[button]
+    inp = INPUT(type=INPUT_MOUSE)
+    inp.u.mi.dwFlags = flags[0] if down else flags[1]
+    send_inputs([inp])
+
 def mouse_drag(start_x, start_y, end_x, end_y, button='left'):
     set_cursor_position(start_x, start_y)
     time.sleep(0.05)

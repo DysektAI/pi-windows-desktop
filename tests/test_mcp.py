@@ -1,0 +1,261 @@
+import base64
+import http.client
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp"))
+from controller import Controller, OFF, Refused, SCHEMAS, TOOLS  # noqa: E402
+from protocol import handle  # noqa: E402
+from web import make_server  # noqa: E402
+
+PNG = base64.b64encode(b"picture").decode()
+
+
+class FakeDesktop:
+    """Two monitors: 2560x1440 in the middle and 1920x1080 to its left."""
+
+    def __init__(self):
+        self.VK_MAP = {"enter": 13, "tab": 9, "ctrl": 17, "shift": 16}
+        self.at, self.log, self.path = (100, 100), [], []
+
+    def capture_screenshot(self, index, limit):
+        if index > 1:
+            raise ValueError("out of range")
+        left, width, height = ((0, 2560, 1440), (-1920, 1920, 1080))[index]
+        scale = limit / width
+        return {
+            "image_b64": PNG, "width": int(width * scale), "height": int(height * scale),
+            "display_bounds": {"left": left, "top": 0, "width": width, "height": height},
+        }
+
+    def get_cursor_position(self):
+        return self.at
+
+    def set_cursor_position(self, x, y):
+        self.at = (x, y)
+        self.path.append(self.at)
+
+    def mouse_click(self, *args):
+        self.log.append(("click", *args))
+
+    def mouse_button(self, button, down):
+        self.log.append(("down" if down else "up", self.at))
+
+    def mouse_scroll(self, amount):
+        self.log.append(("scroll", amount))
+
+    def type_text(self, text):
+        self.log.append(("type", text))
+
+    def press_hotkeys(self, keys):
+        self.log.append(("keys", keys))
+
+    def list_windows(self):
+        return [{"hwnd": 7, "title": "Notes"}]
+
+    def focus_window(self, target):
+        return target == "Notes", "No such window"
+
+
+class ControllerTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name) / "screens"
+        self.desktop, self.shown, self.slept = FakeDesktop(), [], 0
+        self.on_sleep = lambda: None
+        self.control = Controller(self.desktop, self.folder, lambda *e: self.shown.append(e), self._sleep)
+
+    def _sleep(self, seconds):
+        self.slept += seconds
+        self.on_sleep()
+
+    def run_tool(self, tool, /, **args):
+        return self.control.run(tool, args)
+
+    def refused(self, reason, tool, /, **args):
+        with self.assertRaises(Refused) as caught:
+            self.control.run(tool, args)
+        self.assertIn(reason, str(caught.exception))
+
+    def on(self):
+        self.control.switch(True)
+        self.run_tool("screenshot")
+
+    def test_everything_is_refused_while_off(self):
+        self.assertFalse(self.control.on)
+        good = {"x": 1, "y": 1, "to_x": 2, "to_y": 2, "amount": 1, "text": "a", "keys": "enter", "window": "Notes"}
+        for name, schema in SCHEMAS.items():
+            with self.subTest(name):
+                self.refused(OFF, name, **{k: good[k] for k in schema["required"]})
+        self.assertEqual((self.desktop.log, self.desktop.path, self.shown), ([], [], []))
+
+    def test_click_lands_where_the_picture_shows_it(self):
+        self.on()
+        self.run_tool("click", x=800, y=450)
+        self.assertEqual(self.desktop.log, [("click", 1280, 720, "left", 1)])
+        self.run_tool("screenshot", monitor=2)
+        self.run_tool("click", x=0, y=0, monitor=2, button="right", clicks=2)
+        self.assertEqual(self.desktop.log[-1], ("click", -1920, 0, "right", 2))
+
+    def test_positions_need_a_screenshot_of_that_monitor(self):
+        self.control.switch(True)
+        self.refused("Take a screenshot of monitor 1 first", "click", x=1, y=1)
+        self.on()
+        self.refused("Take a screenshot of monitor 2 first", "click", x=1, y=1, monitor=2)
+        self.refused("outside", "click", x=1600, y=1)
+        self.refused("must be a number", "click", x=float("nan"), y=1)
+        self.refused("must be a number", "click", x=True, y=1)
+        self.refused("There is no monitor 3", "screenshot", monitor=3)
+        self.refused("no input named", "click", x=1, y=1, screen=2)
+        self.assertEqual(self.desktop.log, [])
+
+    def test_pointer_moves_slowly_enough_to_follow(self):
+        self.on()
+        self.run_tool("move", x=1500, y=800)
+        self.assertGreater(len(self.desktop.path), 60)
+        self.assertGreater(self.slept, 1)
+
+    def test_moving_the_mouse_stops_the_agent(self):
+        self.on()
+
+        def grab():
+            if len(self.desktop.path) == 10:
+                self.desktop.at = (5, 900)
+
+        self.on_sleep = grab
+        self.refused("the user is moving the mouse", "click", x=1500, y=800)
+        self.assertEqual(self.desktop.log, [])
+
+    def test_moving_the_mouse_just_before_the_click_stops_it(self):
+        self.on()
+        target = (1280, 720)
+
+        def grab():
+            if self.desktop.at == target:
+                self.desktop.at = (1300, 720)
+
+        self.on_sleep = grab
+        self.refused("the user is moving the mouse", "click", x=800, y=450)
+        self.assertEqual(self.desktop.log, [])
+
+    def test_a_stopped_drag_lets_go_of_the_button(self):
+        self.on()
+
+        def off():
+            if self.desktop.log and len(self.desktop.path) > 40:
+                self.control.switch(False)
+
+        self.on_sleep = off
+        self.refused("Stopped", "drag", x=10, y=10, to_x=1500, to_y=800)
+        self.assertEqual([entry[0] for entry in self.desktop.log], ["down", "up"])
+
+    def test_switching_off_stops_typing_even_if_switched_on_again(self):
+        self.on()
+
+        def flick():
+            if len(self.desktop.log) == 3:
+                self.control.switch(False)
+                self.control.switch(True)
+
+        self.on_sleep = flick
+        self.refused("Stopped", "type_text", text="abcdefgh")
+        self.assertEqual(len(self.desktop.log), 3)
+
+    def test_a_picture_taken_while_switching_off_is_not_handed_over(self):
+        self.control.switch(True)
+        real = self.desktop.capture_screenshot
+
+        def capture(*args):
+            self.control.switch(False)
+            return real(*args)
+
+        self.desktop.capture_screenshot = capture
+        self.refused("Stopped", "screenshot", **{"as": "file"})
+        self.assertEqual(list(self.folder.glob("*")), [])
+
+    def test_typing_presses_real_enter_and_tab(self):
+        self.on()
+        self.run_tool("type_text", text="a\tb\r\n")
+        self.assertEqual(self.desktop.log, [("type", "a"), ("keys", ["tab"]), ("type", "b"), ("keys", ["enter"])])
+
+    def test_unknown_keys_press_nothing(self):
+        self.on()
+        self.refused('no key named "bogus"', "press_keys", keys="ctrl+bogus")
+        self.assertEqual(self.desktop.log, [])
+        self.run_tool("press_keys", keys="Ctrl+Shift+T")
+        self.assertEqual(self.desktop.log, [("keys", ["ctrl", "shift", "t"])])
+
+    def test_files_are_few_and_go_away_when_off(self):
+        self.control.switch(True)
+        for _ in range(8):
+            [item] = self.run_tool("screenshot", **{"as": "file"})
+        files = sorted(self.folder.glob("*"))
+        self.assertEqual(len(files), 5)
+        self.assertIn(str(files[-1]), item["text"])
+        self.assertEqual(files[-1].read_bytes(), b"picture")
+        self.control.switch(False)
+        self.assertEqual(list(self.folder.glob("*")), [])
+
+    def test_look_returns_the_result_with_the_action(self):
+        self.on()
+        content = self.run_tool("press_keys", keys="enter", look="image")
+        self.assertEqual([c["type"] for c in content], ["text", "image", "text"])
+
+    def test_outline_always_ends(self):
+        self.on()
+        self.refused("outside", "click", x=9999, y=1)
+        self.run_tool("click", x=5, y=5)
+        self.assertEqual([e[0] for e in self.shown], ["look", "done", "done", "control", "done"])
+
+
+class ProtocolTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.control = Controller(FakeDesktop(), folder.name, sleep=lambda s: None)
+
+    def ask(self, method, **params):
+        return handle(self.control, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+
+    def test_handshake_and_tools(self):
+        self.assertEqual(self.ask("initialize", protocolVersion="2025-06-18")["result"]["protocolVersion"], "2025-06-18")
+        self.assertEqual(self.ask("initialize", protocolVersion="1999")["result"]["protocolVersion"], "2025-11-25")
+        self.assertEqual(self.ask("tools/list")["result"]["tools"], TOOLS)
+        self.assertIsNone(handle(self.control, {"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        self.assertEqual(self.ask("nope")["error"]["code"], -32601)
+
+    def test_no_tool_can_turn_access_on(self):
+        for name in ("switch", "on", "_look", "run", "enable"):
+            self.assertTrue(self.ask("tools/call", name=name, arguments={})["result"]["isError"])
+        self.assertFalse(self.control.on)
+
+    def test_off_is_a_readable_result(self):
+        result = self.ask("tools/call", name="screenshot", arguments={})["result"]
+        self.assertTrue(result["isError"])
+        self.assertIn("Agents button", result["content"][0]["text"])
+
+    def test_the_server_needs_the_token_and_no_browser(self):
+        server = make_server(self.control, "secret")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.assertEqual(server.server_address[0], "127.0.0.1")
+        good = {"Authorization": "Bearer secret"}
+        for headers, path, status in (
+            (good, "/mcp", 200), ({}, "/mcp", 403), ({"Authorization": "Bearer x"}, "/mcp", 403),
+            ({**good, "Origin": "http://127.0.0.1"}, "/mcp", 403), (good, "/", 404),
+        ):
+            with self.subTest(status=status, headers=list(headers)):
+                link = http.client.HTTPConnection(*server.server_address, timeout=5)
+                link.request("POST", path, json.dumps({"id": 1, "method": "ping"}), headers)
+                self.assertEqual(link.getresponse().status, status)
+                link.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

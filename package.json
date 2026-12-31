@@ -42,6 +42,7 @@
   "files": [
     "extensions/windows-desktop/index.ts",
     "extensions/windows-desktop/driver.py",
+    "mcp/*.py",
     "requirements.txt",
     "LICENSE",
     "README.md"
