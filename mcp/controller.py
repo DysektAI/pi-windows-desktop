@@ -90,11 +90,10 @@ class Controller:
         unknown = set(args) - set(SCHEMAS[tool]["properties"])
         if unknown:
             raise Refused(f"{tool} has no input named {', '.join(sorted(unknown))}.")
-        epoch = self._epoch
+        epoch = self._epoch  # Before waiting: the switch may change while an earlier action runs.
         if not self.on:
             raise Refused(OFF)
         with self._busy:
-            self._check(epoch)  # The switch may have changed while an earlier action was running.
             try:
                 content = action(args, epoch)
                 look = args.get("look", "none") if tool != "screenshot" else "none"
