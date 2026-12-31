@@ -1,6 +1,7 @@
 import base64
 import ctypes
 import http.client
+import io
 import json
 import math
 from pathlib import Path
@@ -12,6 +13,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp"))
 import app  # noqa: E402
+import connect  # noqa: E402
 import controller  # noqa: E402
 from controller import Controller, OFF, Refused, SCHEMAS, TOOLS  # noqa: E402
 from keys import ESC, INJECTED, KeyEvent, Keys  # noqa: E402
@@ -461,6 +463,19 @@ class EscTests(unittest.TestCase):
         self.assertFalse(self.press(code=0x41))
         self.assertFalse(self.press(0x101))
         self.assertEqual(self.stops, 0)
+
+
+class ConnectTests(unittest.TestCase):
+    def test_clients_are_told_once_to_ask_for_the_tools_again(self):
+        ask = ["initialize", "tools/list", "tools/list", "tools/call"]
+        lines = [json.dumps({"jsonrpc": "2.0", "id": i, "method": m}).encode() + b"\n" for i, m in enumerate(ask)]
+        out = io.BytesIO()
+        answer = lambda line: json.dumps({"id": json.loads(line)["id"]}).encode()  # noqa: E731
+        with patch("connect.send", answer), patch("connect.ensure_app", lambda: True), \
+                patch("sys.stdin", Mock(buffer=lines)), patch("sys.stdout", Mock(buffer=out)):
+            connect.main()
+        got = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([m.get("id", m.get("method")) for m in got], [0, 1, "notifications/tools/list_changed", 2, 3])
 
 
 class ProtocolTests(unittest.TestCase):

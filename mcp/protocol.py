@@ -33,7 +33,7 @@ def handle(controller, message):
         asked = params.get("protocolVersion")
         result = {
             "protocolVersion": asked if asked in VERSIONS else VERSIONS[0],
-            "capabilities": {"tools": {}},
+            "capabilities": {"tools": {"listChanged": True}},
             "serverInfo": {"name": "desktop", "version": "0.1.0"},
             "instructions": INSTRUCTIONS,
         }

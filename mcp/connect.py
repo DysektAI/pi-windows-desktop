@@ -13,6 +13,9 @@ import time
 
 HOME = Path(os.environ.get("AGENT_DESKTOP_HOME") or Path.home() / ".agent-desktop")
 APP = Path(__file__).resolve().with_name("app.py")
+# Some clients, such as T3 Code, keep the tool list for hours and would miss an update of the app.
+# Sent once per run, after the first use, so the next session asks again.
+CHANGED = b'{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'
 
 
 def send(body, timeout=300):
@@ -63,12 +66,13 @@ def ensure_app(wait=15):
 
 
 def main():
-    out = sys.stdout.buffer
+    out, told = sys.stdout.buffer, False
     for line in sys.stdin.buffer:
         if not line.strip():
             continue
         try:
-            id_ = json.loads(line).get("id")
+            message = json.loads(line)
+            id_, method = message.get("id"), message.get("method")
         except (ValueError, AttributeError):
             continue
         # Never resend after a failure: the click may already have happened.
@@ -81,6 +85,9 @@ def main():
             reply = json.dumps({"jsonrpc": "2.0", "id": id_, "error": {"code": -32000, "message": problem}}).encode()
         if reply:
             out.write(reply + b"\n")
+            if not told and method in ("tools/list", "tools/call"):
+                out.write(CHANGED)
+                told = True
             out.flush()
 
 
