@@ -7,9 +7,10 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp"))
+import app  # noqa: E402
 import controller  # noqa: E402
 from controller import Controller, OFF, Refused, SCHEMAS, TOOLS  # noqa: E402
 from keys import ESC, INJECTED, KeyEvent, Keys  # noqa: E402
@@ -89,7 +90,8 @@ class ControllerTests(unittest.TestCase):
 
     def test_everything_is_refused_while_off(self):
         self.assertFalse(self.control.on)
-        good = {"x": 1, "y": 1, "to_x": 2, "to_y": 2, "amount": 1, "text": "a", "keys": "enter", "window": "Notes"}
+        good = {"x": 1, "y": 1, "to_x": 2, "to_y": 2, "amount": 1, "text": "a", "keys": "enter", "window": "Notes",
+                "seconds": 1, "steps": [{"tool": "wait", "seconds": 1}]}
         for name, schema in SCHEMAS.items():
             with self.subTest(name):
                 self.refused(OFF, name, **{k: good[k] for k in schema["required"]})
@@ -271,7 +273,84 @@ class ControllerTests(unittest.TestCase):
         self.on()
         self.refused("outside", "click", x=9999, y=1)
         self.run_tool("click", x=5, y=5)
-        self.assertEqual([e[0] for e in self.shown], ["look", "done", "done", "control", "done"])
+        self.assertEqual([e[0] for e in self.shown], ["look", "done", "done", "control", "press", "done"])
+        self.run_tool("finish")
+        self.assertEqual([e[0] for e in self.shown[-2:]], ["end", "done"])
+
+    def test_steps_run_in_order_and_return_what_they_saw(self):
+        self.on()
+        content = self.run_tool("steps", steps=[
+            {"tool": "click", "x": 800, "y": 450}, {"tool": "wait", "seconds": 1}, {"tool": "type_text", "text": "a", "look": "image"},
+        ])
+        self.assertEqual([e[:2] for e in self.desktop.log], [("down", "left"), ("up", "left"), ("type", "a")])
+        self.assertEqual([c["type"] for c in content], ["text", "text", "text", "image", "text"])
+
+    def test_a_mistake_in_any_step_does_nothing(self):
+        self.on()
+        good = {"tool": "type_text", "text": "a"}
+        self.refused("no input named speed", "steps", steps=[good, {"tool": "wait", "seconds": 1, "speed": 2}])
+        self.refused("no tool named fly", "steps", steps=[good, {"tool": "fly"}])
+        self.refused("must look like", "steps", steps=[good, {"tool": "steps", "steps": [good]}])
+        self.refused("list of 1 to", "steps", steps=[])
+        self.refused("list of 1 to", "steps", steps=[good] * (controller.MAX_STEPS + 1))
+        self.assertEqual(self.desktop.log, [])
+
+    def test_steps_stop_where_one_fails(self):
+        self.on()
+        typed = {"tool": "type_text", "text": "a"}
+        self.refused("Stopped at step 2 of 3 (click)", "steps", steps=[typed, {"tool": "click", "x": 9999, "y": 1}, typed])
+        self.assertEqual(self.desktop.log, [("type", "a")])
+
+    def test_steps_end_before_the_client_gives_up(self):
+        self.on()
+        self.control.clock = lambda: self.slept
+        self.refused("in a new one", "steps", steps=[{"tool": "wait", "seconds": 10}] * 20)
+        self.assertLess(self.slept, 80)
+
+    def test_switching_off_stops_the_remaining_steps(self):
+        self.on()
+        self.on_sleep = lambda: self.control.switch(False)
+        self.refused("turned desktop access off", "steps", steps=[{"tool": "type_text", "text": "ab"}, {"tool": "type_text", "text": "c"}])
+        self.assertEqual(self.desktop.log, [("type", "a")])
+
+
+class OutlineTests(unittest.TestCase):
+    """What the outline does over a task, without drawing it."""
+
+    def setUp(self):
+        self.timers, self.drawn, self.said = {}, [], []
+        root = Mock()
+        root.after.side_effect = lambda ms, run: self.timers.update({len(self.drawn) + ms: run}) or len(self.drawn) + ms
+        root.after_cancel.side_effect = self.timers.pop
+        self.outline = app.Outline(root)
+        for name in ("_frame", "_ring"):
+            setattr(self.outline, name, lambda *a, n=name: self.drawn.append(n))
+        self.outline._say = self.said.append
+        screens = patch("app.monitors", lambda: ["main", "left"])
+        screens.start()
+        self.addCleanup(screens.stop)
+
+    def test_it_stays_while_the_agent_thinks(self):
+        self.outline.show("control", 1, "Clicking")
+        drawn = list(self.drawn)
+        for event in (("press", None, ""), ("done", None, ""), ("look", 1, "Looking"), ("done", None, ""), ("control", None, "Typing")):
+            self.outline.show(*event)
+            self.assertEqual(self.outline.kind, "control")
+        self.assertEqual(self.drawn, drawn)
+        self.assertEqual(self.said, ["Clicking", "Thinking", "Looking", "Thinking", "Typing"])
+        self.assertEqual(self.timers, {})
+
+    def test_it_goes_away_when_the_agent_finishes_or_is_gone(self):
+        self.outline.show("control", 1, "Clicking")
+        self.outline.show("done", None, "")
+        self.assertEqual(len(self.timers), 1)
+        next(iter(self.timers.values()))()
+        self.assertIsNone(self.outline.kind)
+        self.outline.show("control", 1, "Clicking")
+        self.outline.show("end", None, "")
+        self.outline.show("done", None, "")
+        self.assertIsNone(self.outline.kind)
+        self.assertEqual(self.timers, {})
 
 
 class EscTests(unittest.TestCase):

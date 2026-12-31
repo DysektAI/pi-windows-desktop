@@ -32,8 +32,11 @@ kernel32.CreateMutexW.restype = wintypes.HANDLE
 
 BLUE, DEEP, GREY = "#4c9dff", "#1f6feb", "#5b6270"
 EDGE = {"look": 3, "control": 5}  # Outline thickness in pixels.
-LINGER = 1200  # Milliseconds the outline stays after an action, so it does not flicker between steps.
-STOPPABLE = 30  # Seconds Esc keeps working after an action, because agents think between steps.
+# Seconds the outline stays after an action. Agents think between steps, often for 10 to 20 seconds.
+# Esc keeps working for as long as the outline of a controlling agent is there.
+HOLD = {"look": 20, "control": 45}
+RING = 56  # Size of the ring around the pointer.
+CLEAR = "#010203"  # Drawn as see-through.
 
 
 def style(window, click_through):
@@ -53,23 +56,45 @@ def monitors():
 
 
 class Outline:
-    """Four thin bars around each monitor and a small label. No tint over your work."""
+    """Four thin bars around the monitor, a small label and a ring around the pointer.
+
+    They stay while the agent works on a task, also while it thinks, and only the label changes.
+    """
 
     def __init__(self, root):
-        self.root, self.windows, self.shown, self.timer = root, [], None, None
+        self.root, self.windows, self.tags, self.timer = root, [], [], None
+        self.kind = self.monitor = self.halo = None
+        self.pressed = 0.0
 
     def show(self, kind, monitor, label):
-        if self.timer:
-            self.root.after_cancel(self.timer)
-            self.timer = None
+        if kind == "end":
+            return self.hide()
+        if kind == "press":
+            self.pressed = time.monotonic()
+            return
         if kind == "done":
-            self.timer = self.root.after(LINGER, self.hide)
-        elif self.shown != (kind, monitor, label):
+            if self.kind:
+                self._say("Thinking")
+                self._hide_after(HOLD[self.kind])
+            return
+        self._hide_after(None)
+        # Looking is part of controlling once that has started. Without a monitor, stay where you are.
+        kind = "control" if self.kind == "control" else kind
+        monitor = monitor or self.monitor
+        if (kind, monitor) != (self.kind, self.monitor) or not self.kind:
             self.hide()
-            self.shown = (kind, monitor, label)
+            self.kind, self.monitor = kind, monitor
             screens = monitors()
             for screen in screens if monitor is None else screens[monitor - 1 : monitor]:
-                self._frame(screen, EDGE[kind], BLUE if kind == "look" else DEEP, label)
+                self._frame(screen, EDGE[kind], BLUE if kind == "look" else DEEP)
+            if kind == "control":
+                self._ring()
+        self._say(label)
+
+    def _hide_after(self, seconds):
+        if self.timer:
+            self.root.after_cancel(self.timer)
+        self.timer = self.root.after(int(seconds * 1000), self.hide) if seconds else None
 
     def _window(self, color, x, y, w=None, h=None):
         window = tk.Toplevel(self.root, bg=color)
@@ -80,22 +105,49 @@ class Outline:
         self.windows.append(window)
         return window
 
-    def _frame(self, screen, edge, color, label):
+    def _frame(self, screen, edge, color):
         x, y, w, h = screen["left"], screen["top"], screen["width"], screen["height"]
         bars = [(x, y, w, edge), (x, y + h - edge, w, edge), (x, y, edge, h), (x + w - edge, y, edge, h)]
-        new = [self._window(color, *bar) for bar in bars]
-        tag = self._window(color, x, y)
-        tk.Label(tag, text=f"{label}  ·  Esc to stop" if edge == EDGE["control"] else label, bg=color, fg="white", font=("Segoe UI", 9), padx=10, pady=2).pack()
-        tag.update_idletasks()
-        tag.geometry(f"+{x + (w - tag.winfo_reqwidth()) // 2}+{y + edge}")
-        for window in (*new, tag):
+        for window in [self._window(color, *bar) for bar in bars]:
             style(window, click_through=True)
             window.deiconify()
+        tag = self._window(color, x, y)
+        text = tk.Label(tag, bg=color, fg="white", font=("Segoe UI", 9), padx=10, pady=2)
+        text.pack()
+        style(tag, click_through=True)
+        self.tags.append((tag, text, x + w // 2, y + edge))
+
+    def _say(self, label):
+        for tag, text, middle, top in self.tags:
+            text.config(text=f"{label}  ·  Esc to stop" if self.kind == "control" else label)
+            tag.update_idletasks()
+            tag.geometry(f"+{middle - tag.winfo_reqwidth() // 2}+{top}")
+            tag.deiconify()
+
+    def _ring(self):
+        self.halo = self._window(CLEAR, 0, 0, RING, RING)
+        self.halo.attributes("-transparentcolor", CLEAR)
+        self.canvas = tk.Canvas(self.halo, width=RING, height=RING, bg=CLEAR, highlightthickness=0)
+        self.canvas.pack()
+        self.circle = self.canvas.create_oval(6, 6, RING - 6, RING - 6, outline=DEEP, width=4)
+        self.follow()
+        style(self.halo, click_through=True)
+        self.halo.deiconify()
+
+    def follow(self):
+        """Keeps the ring on the pointer. It closes in on the pointer for a moment at each click."""
+        if self.halo:
+            x, y = driver.get_cursor_position()
+            self.halo.geometry(f"+{x - RING // 2}+{y - RING // 2}")
+            inset = 18 if time.monotonic() - self.pressed < 0.25 else 6
+            self.canvas.coords(self.circle, inset, inset, RING - inset, RING - inset)
 
     def hide(self):
+        self._hide_after(None)
         for window in self.windows:
             window.destroy()
-        self.windows, self.shown, self.timer = [], None, None
+        self.windows, self.tags = [], []
+        self.kind = self.monitor = self.halo = None
 
 
 class Button:
@@ -192,10 +244,8 @@ def main():
 
     keys = Keys(stop, lambda: events.put(("hotkey",)))
     keys.start()
-    busy, until = False, 0.0
 
     def pump():
-        nonlocal busy, until
         try:
             while True:
                 kind, *event = events.get_nowait()
@@ -205,21 +255,17 @@ def main():
                     button.refresh()
                 else:
                     outline.show(*event)
-                    now = time.monotonic()
-                    if event[0] == "control" or busy or now < until:
-                        busy, until = event[0] != "done", now + STOPPABLE
         except queue.Empty:
             pass
-        if not controller.on and outline.shown and not outline.timer:
+        if not controller.on and outline.kind:
             outline.hide()
-        if not controller.on:
-            busy, until = False, 0.0
-        stoppable = busy or time.monotonic() < until
+        stoppable = outline.kind == "control"
         keys.watch(stoppable or keys.holding)
         if stoppable != button.stoppable:
             button.stoppable = stoppable
             button.refresh()
-        root.after(40, pump)
+        outline.follow()
+        root.after(15 if outline.halo else 40, pump)
 
     # Written last and in one step, so a client never reads half of it.
     draft = HOME / "server.json.new"

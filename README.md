@@ -41,10 +41,12 @@ Codex, Claude and others. One app runs, however many clients connect.
 - **One switch.** The Agents button on your screen, or Ctrl+Alt+End, turns access on or off. Off
   means agents can neither look nor control. On means both, and the server never asks again.
   It always starts off, and no tool can turn it on. A client may still have its own prompts.
-- **You can follow it.** The pointer glides to its target and rests there before a click. A light
-  blue outline means an agent is looking, a darker one that it is controlling. The outline does not
-  appear in screenshots and clicks pass through it.
-- **You can stop it.** Press Esc while an agent is controlling the desktop, or up to 30 seconds after its
+- **You can follow it.** The pointer glides to its target and rests there before a click, with a ring
+  around it. A light blue outline means an agent is looking, a darker one that it is controlling. It
+  stays while the agent thinks and goes away when the agent says it is done, or after 20 seconds
+  without a new action (45 when controlling). None of this appears in screenshots, and clicks pass through it.
+- **It can work in one go.** `steps` runs up to 30 actions in one call, so there is no wait between them.
+- **You can stop it.** Press Esc while an agent is controlling the desktop, or up to 45 seconds after its
   last action, and access switches off at once. The button says so while Esc works. That Esc does not
   reach the program below, and an agent pressing Esc itself does not count. Moving the mouse stops a
   pointer action without switching access off.
