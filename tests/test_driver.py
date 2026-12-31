@@ -68,6 +68,28 @@ class WindowsDesktopDriverTests(unittest.TestCase):
                     self.assertEqual((image.format, image.mode, image.size), ("PNG", "RGB", expected))
                     self.assertEqual(image.getpixel((0, 0)), (10, 20, 30))
 
+    def test_an_area_is_cut_to_the_monitor(self):
+        monitor = {"left": -1000, "top": 0, "width": 1000, "height": 800}
+        crop = lambda *area: driver._crop(monitor, area)  # noqa: E731
+        self.assertEqual(crop(-300, -50, 200, 400), {"left": -300, "top": 0, "width": 300, "height": 400})
+        for area in ((10, 0, 500, 500), (-50, 0, 0, 500), (-1000, 0, 0, 780)):  # Elsewhere, a sliver, nearly all.
+            with self.subTest(area=area):
+                self.assertIs(crop(*area), monitor)
+
+    def test_a_cropped_screenshot_says_so(self):
+        monitor = {"left": 0, "top": 0, "width": 1000, "height": 800}
+        capture = MagicMock()
+        capture.monitors = [monitor, monitor]
+        capture.grab.side_effect = lambda box: SimpleNamespace(
+            size=(box["width"], box["height"]), bgra=bytes(box["width"] * box["height"] * 4))
+        with patch.object(driver.mss, "mss") as manager, patch.object(driver, "get_cursor_position", return_value=(0, 0)):
+            manager.return_value.__enter__.return_value = capture
+            part = driver.capture_screenshot(0, None, (100, 50, 400, 250))
+            whole = driver.capture_screenshot(0, None, (0, 0, 1000, 800))
+        self.assertEqual((part["cropped"], part["width"], part["height"]), (True, 300, 200))
+        self.assertEqual(part["display_bounds"], {"left": 100, "top": 50, "width": 300, "height": 200})
+        self.assertEqual((whole["cropped"], whole["width"]), (False, 1000))
+
     def test_typing_uses_utf16_unicode_input_events(self):
         sent = []
         with patch.object(driver, "send_inputs", side_effect=sent.extend), patch.object(driver.time, "sleep"):

@@ -47,6 +47,8 @@ Codex, Claude and others. One app runs, however many clients connect.
   without a new action (45 when controlling). None of this appears in screenshots, and clicks pass through it.
 - **It can work in one go.** `steps` runs up to 30 actions in one call, so there is no wait between them.
   `path` moves the pointer through many points in one smooth motion, for circles, shapes and drawing.
+- **It can look at one window.** With `area=window` a picture shows only the window in front with its menus and
+  dialogs. That is smaller, sharper and quicker to send than the whole screen.
 - **You can stop it.** Press Esc while an agent is controlling the desktop, or up to 45 seconds after its
   last action, and access switches off at once. The button says so while Esc works. That Esc does not
   reach the program below, and an agent pressing Esc itself does not count. Moving the mouse stops a

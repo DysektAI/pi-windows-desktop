@@ -32,13 +32,23 @@ class FakeDesktop:
         self.VK_MAP = {"enter": 13, "tab": 9, "ctrl": 17, "shift": 16}
         self.at, self.log, self.path = (100, 100), [], []
 
-    def capture_screenshot(self, index, limit):
+    front = 1000, 200, 1800, 700
+
+    def front_window(self):
+        return self.front
+
+    def capture_screenshot(self, index, limit, area=None):
         if index > 1:
             raise ValueError("out of range")
         left, width, height = ((0, 2560, 1440), (-1920, 1920, 1080))[index]
+        if area:
+            return {
+                "image_b64": PNG, "cropped": True, "width": area[2] - area[0], "height": area[3] - area[1],
+                "display_bounds": {"left": area[0], "top": area[1], "width": area[2] - area[0], "height": area[3] - area[1]},
+            }
         scale = limit / width
         return {
-            "image_b64": PNG, "width": int(width * scale), "height": int(height * scale),
+            "image_b64": PNG, "cropped": False, "width": int(width * scale), "height": int(height * scale),
             "display_bounds": {"left": left, "top": 0, "width": width, "height": height},
         }
 
@@ -367,6 +377,41 @@ class ControllerTests(unittest.TestCase):
         ])
         self.assertEqual([e[:2] for e in self.desktop.log], [("down", "left"), ("up", "left"), ("type", "a")])
         self.assertEqual([c["type"] for c in content], ["text", "text", "text", "image", "text"])
+
+    def test_a_window_picture_moves_the_origin_for_the_next_call(self):
+        self.on()
+        text = self.run_tool("click", x=800, y=450, look="image", area="window")[-1]["text"]
+        self.assertIn("Only the window in front, on monitor 1, 800x500", text)
+        self.run_tool("click", x=10, y=20)
+        self.assertEqual(self.desktop.log[-1][2], (1010, 220))
+        self.refused("outside the 800x500", "click", x=900, y=20)
+        self.assertNotIn("Only", self.run_tool("screenshot")[-1]["text"])
+        self.run_tool("click", x=800, y=450)
+        self.assertEqual(self.desktop.log[-1][2], (1280, 720))
+
+    def test_positions_in_one_call_are_all_from_the_picture_before_it(self):
+        self.on()
+        click = {"tool": "click", "x": 800, "y": 450}
+        self.run_tool("steps", steps=[{**click, "look": "image", "area": "window"}, click])
+        self.assertEqual([e[2] for e in self.desktop.log if e[0] == "down"], [(1280, 720)] * 2)
+        self.run_tool("click", x=10, y=20)
+        self.assertEqual(self.desktop.log[-1][2], (1010, 220))
+
+    def test_a_picture_the_agent_never_got_changes_nothing(self):
+        self.on()
+        self.refused("Stopped at step 2", "steps", steps=[
+            {"tool": "screenshot", "area": "window"}, {"tool": "focus_window", "window": "Nothing"},
+        ])
+        self.run_tool("list_windows")  # Nor may a later call that works bring it back.
+        self.run_tool("click", x=800, y=450)
+        self.assertEqual(self.desktop.log[-1][2], (1280, 720))
+
+    def test_the_start_of_each_description_names_every_input(self):
+        for tool in TOOLS:
+            with self.subTest(tool["name"]):
+                start = tool["description"][:160].partition(")")[0]
+                names = [part.split("=")[0].rstrip("?") for part in start.lstrip("(").split(", ") if part]
+                self.assertEqual(names, list(tool["inputSchema"]["properties"]))
 
     def test_a_mistake_in_any_step_does_nothing(self):
         self.on()

@@ -281,15 +281,69 @@ def focus_window(target):
     user32.SetForegroundWindow(hwnd_target)
     return True, f"Focused window hwnd {hwnd_target}"
 
+def _window_box(hwnd):
+    """The visible edges of a window as left, top, right, bottom, or None if it cannot be seen."""
+    handle, rect, cloaked = ctypes.wintypes.HWND(hwnd), ctypes.wintypes.RECT(), ctypes.wintypes.DWORD()
+    if not user32.IsWindowVisible(handle) or user32.IsIconic(handle):
+        return None
+    dwmapi = ctypes.windll.dwmapi
+    # 14 is DWMWA_CLOAKED: Windows keeps some windows "visible" without drawing them.
+    if dwmapi.DwmGetWindowAttribute(handle, 14, ctypes.byref(cloaked), 4) == 0 and cloaked.value:
+        return None
+    # 9 is DWMWA_EXTENDED_FRAME_BOUNDS: without the invisible border GetWindowRect counts in.
+    if dwmapi.DwmGetWindowAttribute(handle, 9, ctypes.byref(rect), ctypes.sizeof(rect)) != 0:
+        user32.GetWindowRect(handle, ctypes.byref(rect))
+    if rect.right <= rect.left or rect.bottom <= rect.top:
+        return None
+    return rect.left, rect.top, rect.right, rect.bottom
+
+def front_window():
+    """The area of the window in front with its menus and dialogs, or None for the desktop and taskbar."""
+    GA_ROOTOWNER = 3
+    owner = lambda hwnd: user32.GetAncestor(ctypes.wintypes.HWND(hwnd), GA_ROOTOWNER)
+    front = user32.GetForegroundWindow()
+    if not front:
+        return None
+    name = ctypes.create_unicode_buffer(64)
+    user32.GetClassNameW(ctypes.wintypes.HWND(front), name, 64)
+    if name.value in ('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd'):
+        return None
+    main, boxes = owner(front), []
+
+    @ctypes.WINFUNCTYPE(ctypes.wintypes.BOOL, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+    def add(hwnd, lparam):
+        if hwnd == front or owner(hwnd) == main:
+            boxes.append(_window_box(hwnd))
+        return True
+
+    user32.EnumWindows(add, 0)
+    boxes = [box for box in boxes if box]
+    if not boxes:
+        return None
+    left, top, right, bottom = zip(*boxes)
+    return min(left), min(top), max(right), max(bottom)
+
 # ─── Screenshot Capture ───────────────────────────────────────────────────────
 
-def capture_screenshot(display_idx=0, max_dimension=None):
+def _crop(monitor, area):
+    """The part of the monitor inside area, or the monitor itself if that leaves too little or nearly everything."""
+    left, top = max(area[0], monitor['left']), max(area[1], monitor['top'])
+    width = min(area[2], monitor['left'] + monitor['width']) - left
+    height = min(area[3], monitor['top'] + monitor['height']) - top
+    if width < 100 or height < 60 or width * height > 0.8 * monitor['width'] * monitor['height']:
+        return monitor
+    return {'left': left, 'top': top, 'width': width, 'height': height}
+
+def capture_screenshot(display_idx=0, max_dimension=None, area=None):
+    """area is left, top, right, bottom on the desktop; display_bounds in the result says what was captured."""
     with mss.mss() as sct:
         # MSS index zero is the combined desktop. Put the primary physical monitor first.
         monitors = sorted(sct.monitors[1:], key=lambda monitor: not monitor.get("is_primary", False))
         if not 0 <= display_idx < len(monitors):
             raise ValueError(f"Display index {display_idx} is out of range for {len(monitors)} monitors.")
         target_monitor = monitors[display_idx]
+        if area:
+            target_monitor = _crop(target_monitor, area)
 
         shot = sct.grab(target_monitor)
         img = Image.frombytes('RGB', shot.size, shot.bgra, 'raw', 'BGRX')
@@ -304,7 +358,8 @@ def capture_screenshot(display_idx=0, max_dimension=None):
             img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
 
         buf = io.BytesIO()
-        img.save(buf, format='PNG', optimize=True)
+        # Level 3 saves several times faster than optimize=True, for files under a tenth larger.
+        img.save(buf, format='PNG', compress_level=3)
         b64 = base64.b64encode(buf.getvalue()).decode('ascii')
 
         cur_x, cur_y = get_cursor_position()
@@ -316,6 +371,7 @@ def capture_screenshot(display_idx=0, max_dimension=None):
             'original_width': orig_w,
             'original_height': orig_h,
             'scale': scale,
+            'cropped': target_monitor is not monitors[display_idx],
             'cursor': {'x': cur_x, 'y': cur_y},
             'display_bounds': {
                 'left': target_monitor['left'],
