@@ -4,7 +4,9 @@ import http.client
 import io
 import json
 import math
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -431,6 +433,36 @@ class OutlineTests(unittest.TestCase):
         self.outline.show("done", None, "")
         self.assertIsNone(self.outline.kind)
         self.assertEqual(self.timers, {})
+
+
+class AppTests(unittest.TestCase):
+    def test_a_fault_switches_access_off_and_the_loop_goes_on(self):
+        stop, again, seen = Mock(), Mock(), set()
+        app.guarded(lambda: None, stop, again, seen)
+        self.assertEqual((stop.call_count, again.call_count), (0, 1))
+        with patch("sys.stderr", io.StringIO()) as log:
+            for _ in range(3):
+                app.guarded(Mock(side_effect=OSError("no window")), stop, again, seen)
+        self.assertEqual((stop.call_count, again.call_count), (3, 4))
+        self.assertEqual(log.getvalue().count("Traceback"), 1)
+
+    def test_a_window_that_will_not_close_does_not_stay_known(self):
+        outline = app.Outline(Mock())
+        outline.windows, outline.kind = [Mock(destroy=Mock(side_effect=RuntimeError))], "control"
+        with self.assertRaises(RuntimeError):
+            outline.hide()
+        self.assertEqual((outline.windows, outline.kind), ([], None))
+
+    def test_a_start_without_the_requirements_leaves_a_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "mss.py").write_text("raise ImportError('mss is missing')", "utf-8")
+            home = Path(folder, "home")
+            done = subprocess.run(
+                [sys.executable, "-B", app.__file__], capture_output=True, timeout=30,
+                env={**os.environ, "PYTHONPATH": folder, "AGENT_DESKTOP_HOME": str(home)},
+            )
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("mss is missing", (home / "app.log").read_text("utf-8") if home.exists() else "no log")
 
 
 class EscTests(unittest.TestCase):

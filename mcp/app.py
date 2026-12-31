@@ -10,11 +10,20 @@ import secrets
 import sys
 import threading
 import time
-import tkinter as tk
+import traceback
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "extensions/windows-desktop")]
-import driver  # noqa: E402  Sets DPI awareness, so it must come before any window.
 from connect import HOME  # noqa: E402
+
+try:
+    import tkinter as tk
+    import driver  # Sets DPI awareness, so it must come before any window.
+except Exception:
+    # There is no console, and connect.py sends people to this file. Added to it, as another app may be using it.
+    HOME.mkdir(parents=True, exist_ok=True)
+    with open(HOME / "app.log", "a", encoding="utf-8") as log:
+        log.write("The app could not start. Did you install requirements.txt?\n" + traceback.format_exc())
+    raise
 from controller import Controller  # noqa: E402
 from keys import Keys  # noqa: E402
 from web import make_server  # noqa: E402
@@ -144,10 +153,10 @@ class Outline:
 
     def hide(self):
         self._hide_after(None)
-        for window in self.windows:
-            window.destroy()
-        self.windows, self.tags = [], []
+        windows, self.windows, self.tags = self.windows, [], []
         self.kind = self.monitor = self.halo = None
+        for window in windows:
+            window.destroy()
 
 
 class Button:
@@ -209,6 +218,22 @@ class Button:
         self.root.config(bg=DEEP if on else GREY)
 
 
+def guarded(step, stop, again, seen):
+    """Runs one round of the main loop, and always plans the next.
+
+    A fault switches access off: the outline and the keys that stop an agent may not have worked.
+    """
+    try:
+        step()
+    except Exception as fault:
+        stop()
+        if repr(fault) not in seen:  # The same one can come back every round.
+            seen.add(repr(fault))
+            traceback.print_exc()
+    finally:
+        again()
+
+
 def main():
     HOME.mkdir(parents=True, exist_ok=True)
     # Kept until the process ends. A second start finds it and leaves the first one alone.
@@ -245,7 +270,7 @@ def main():
     keys = Keys(stop, lambda: events.put(("hotkey",)))
     keys.start()
 
-    def pump():
+    def step():
         try:
             while True:
                 kind, *event = events.get_nowait()
@@ -265,7 +290,11 @@ def main():
             button.stoppable = stoppable
             button.refresh()
         outline.follow()
-        root.after(15 if outline.halo else 40, pump)
+
+    faults = set()
+
+    def pump():
+        guarded(step, stop, lambda: root.after(15 if outline.halo else 40, pump), faults)
 
     # Written last and in one step, so a client never reads half of it.
     draft = HOME / "server.json.new"
