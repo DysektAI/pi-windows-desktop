@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp"))
 import app  # noqa: E402
 import connect  # noqa: E402
 import controller  # noqa: E402
+import reader  # noqa: E402
 from controller import Controller, OFF, Refused, SCHEMAS, TOOLS  # noqa: E402
 from keys import ESC, INJECTED, KeyEvent, Keys  # noqa: E402
 from protocol import handle  # noqa: E402
@@ -33,6 +34,15 @@ class FakeDesktop:
         self.at, self.log, self.path = (100, 100), [], []
 
     front = 1000, 200, 1800, 700
+
+    def front_handles(self):
+        return [7]
+
+    def monitor_area(self, index):
+        if index > 1:
+            raise ValueError("out of range")
+        left, width, height = ((0, 2560, 1440), (-1920, 1920, 1080))[index]
+        return {"left": left, "top": 0, "width": width, "height": height}
 
     def front_window(self):
         return self.front
@@ -78,6 +88,10 @@ class FakeDesktop:
         return target == "Notes", "No such window"
 
 
+def row(kind, name, box, **more):
+    return {"kind": kind, "name": name, "box": box, "value": "", "secret": False, "enabled": True, "checked": False, "selected": False, **more}
+
+
 class ControllerTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -85,7 +99,8 @@ class ControllerTests(unittest.TestCase):
         self.folder = Path(folder.name) / "screens"
         self.desktop, self.shown, self.slept = FakeDesktop(), [], 0
         self.on_sleep = lambda: None
-        self.control = Controller(self.desktop, self.folder, lambda *e: self.shown.append(e), self._sleep, lambda: self.slept)
+        self.control = Controller(self.desktop, self.folder, lambda *e: self.shown.append(e), self._sleep, lambda: self.slept, lambda handles: self.rows)
+        self.rows = [row("button", "Save", (1900, 100, 2000, 140))]
 
     def _sleep(self, seconds):
         self.slept += seconds
@@ -405,6 +420,59 @@ class ControllerTests(unittest.TestCase):
         self.run_tool("list_windows")  # Nor may a later call that works bring it back.
         self.run_tool("click", x=800, y=450)
         self.assertEqual(self.desktop.log[-1][2], (1280, 720))
+
+    def test_reading_gives_positions_that_can_be_clicked(self):
+        self.on()
+        text = self.run_tool("click", x=800, y=450, look="text")[-1]["text"]
+        self.assertIn("\n1950,120 button Save", text)
+        self.run_tool("click", x=1950, y=120)
+        self.assertEqual(self.desktop.log[-1][2], (1950, 120))
+        self.rows = [row("button", "Left", (-1920, 10, -1900, 30))]
+        self.assertIn("\n10,20 button Left", self.run_tool("screenshot", monitor=2, **{"as": "text"})[0]["text"])
+        self.run_tool("click", x=10, y=20, monitor=2)
+        self.assertEqual(self.desktop.log[-1][2], (-1910, 20))
+
+    def test_nothing_to_read_keeps_the_earlier_positions(self):
+        self.on()
+        def fail(handles):
+            raise OSError("hangs")
+        for self.control.read in (lambda handles: [], lambda handles: [row("button", "Far", (5000, 0, 5100, 50))], fail):
+            self.assertIn("Take a screenshot instead", self.run_tool("screenshot", **{"as": "text"})[0]["text"])
+        self.run_tool("click", x=800, y=450)
+        self.assertEqual(self.desktop.log[-1][2], (1280, 720))
+
+    def test_text_read_while_switching_off_is_not_handed_over(self):
+        self.on()
+        def read(handles):
+            self.control.switch(False)
+            return self.rows
+        self.control.read = read
+        self.refused("Stopped", "screenshot", **{"as": "text"})
+
+    def test_lines_are_short_and_say_what_state_things_are_in(self):
+        area, box = {"left": 0, "top": 0, "width": 100, "height": 100}, (0, 0, 20, 10)
+        lines = controller._lines([
+            row("tab", "Notes. Modified.", box, selected=True), row("text", "Notes", box), row("text", "", box),
+            row("field", "Name", box, value="a\nb" + "c" * 400), row("field", "", box, secret=True),
+            row("checkbox", "Agree", box, checked=True, enabled=False),
+        ], area)
+        self.assertEqual(lines[0], "10,5 tab Notes. Modified. (selected)")
+        self.assertTrue(lines[1].startswith('10,5 field Name = "a\\nbc') and lines[1].endswith('c…"') and len(lines[1]) < 340)
+        self.assertEqual(lines[2:], ["10,5 field (password)", "10,5 checkbox Agree (checked, disabled)"])
+        self.rows = [row("button", f"B{i}", box) for i in range(controller.MAX_LINES + 5)]
+        self.on()
+        text = self.run_tool("screenshot", **{"as": "text"})[0]["text"]
+        self.assertTrue(text.endswith("\n5 more are not shown."))
+        self.assertEqual(text.count(" button "), controller.MAX_LINES)
+
+    def test_a_password_is_never_read(self):
+        for secret in (1, 0):
+            numbers = {53: 50004, 60: 1, 67: secret, 70: 0}
+            def call(element, index, box, types=()):
+                box._obj.right = box._obj.bottom = 50
+            with patch.object(reader, "_int", lambda e, i: numbers[i]), patch.object(reader, "_call", call), \
+                    patch.object(reader, "_property", lambda e, p: {reader.NAME: "Key", reader.VALUE: "hunter2"}.get(p, 0)):
+                self.assertEqual(reader._row(None)["value"], "" if secret else "hunter2")
 
     def test_the_start_of_each_description_names_every_input(self):
         for tool in TOOLS:

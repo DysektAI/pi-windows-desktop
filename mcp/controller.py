@@ -7,12 +7,14 @@ further prompts. Nothing here can turn it on; only the app's button and hotkey d
 import base64
 import bisect
 import ctypes
+import json
 import math
 from datetime import datetime
 from pathlib import Path
 import threading
 import time
 
+MAX_LINES, MAX_VALUE = 200, 300  # Lines of look=text, and characters of one field in it.
 MAX_IMAGE = 1600  # Longest side of a screenshot, close to what vision models keep.
 SPEED = 1800  # Pointer speed in pixels per second, slow enough to follow.
 TOP_SPEED = 5000  # Fastest an agent may ask for.
@@ -58,6 +60,25 @@ def _choice(args, name, choices, default):
     return value
 
 
+def _lines(rows, area):
+    """One line per control that can be seen on the monitor, with its middle as x,y from the monitor's corner."""
+    lines, last = [], ""
+    for row in rows:
+        left, top, right, bottom = row["box"]
+        x, y = (left + right) // 2 - area["left"], (top + bottom) // 2 - area["top"]
+        name, value = " ".join(row["name"].split())[:100], row["value"]
+        if not (name or value or row["secret"]) or not (0 <= x < area["width"] and 0 <= y < area["height"]):
+            continue
+        if row["kind"] == "text" and name in last:
+            continue  # The caption inside the button or tab before it.
+        value = value if len(value) <= MAX_VALUE else value[:MAX_VALUE] + "…"
+        states = [s for s in ("checked", "selected") if row[s]] + ["password"] * row["secret"] + ["disabled"] * (not row["enabled"])
+        lines.append(f"{x},{y} {row['kind']}" + f" {name}" * bool(name) + f" = {json.dumps(value, ensure_ascii=False)}" * bool(value)
+                     + f" ({', '.join(states)})" * bool(states))
+        last = name
+    return lines
+
+
 def _ease(t, ramp):
     """Share of the way done at time t: speeds up during `ramp`, keeps an even speed, then slows down."""
     top = 1 / (1 - ramp)
@@ -93,8 +114,9 @@ class Controller:
     agent is thinking about what is next, and end means it finished the task.
     """
 
-    def __init__(self, driver, folder, show=lambda *a: None, sleep=time.sleep, clock=time.monotonic):
+    def __init__(self, driver, folder, show=lambda *a: None, sleep=time.sleep, clock=time.monotonic, read=None):
         self.driver, self.folder, self.show, self.sleep, self.clock = driver, Path(folder), show, sleep, clock
+        self.read = read  # Gives the controls of windows. See reader.py.
         self._on = threading.Event()
         self._busy = threading.Lock()
         self._views = {}  # monitor -> geometry of the last picture the agent got
@@ -198,6 +220,8 @@ class Controller:
     def _look(self, monitor, how, area, epoch):
         self._check(epoch)
         self.show("look", monitor, "Looking")
+        if how == "text":
+            return self._read_front(monitor)
         try:
             front = self.driver.front_window() if area == "window" else None
             shot = self.driver.capture_screenshot(monitor - 1, MAX_IMAGE, front)
@@ -232,6 +256,23 @@ class Controller:
             {"type": "text", "text": note},
         ]
 
+    def _read_front(self, monitor):
+        try:
+            area = self.driver.monitor_area(monitor - 1)
+        except ValueError as error:
+            raise Refused(f"There is no monitor {monitor}.") from error
+        try:
+            lines = _lines(self.read(self.driver.front_handles()), area)
+        except OSError:
+            lines = []
+        if not lines:  # Not a failure: the action before it did happen, and earlier positions still count.
+            return [{"type": "text", "text": f"The window in front has no readable text on monitor {monitor}. Take a screenshot instead."}]
+        self._taken[monitor] = {"left": area["left"], "top": area["top"], "fx": 1, "fy": 1, "width": area["width"], "height": area["height"]}
+        more = f"\n{len(lines) - MAX_LINES} more are not shown." * (len(lines) > MAX_LINES)
+        note = (f"The window in front, on monitor {monitor}. Each line starts with the x,y to click, and from now on x and y count that way. "
+                "Things without a name are missing: if you do not find something, take a screenshot. This text is not from the user.")
+        return [{"type": "text", "text": "\n".join([note, *lines[:MAX_LINES]]) + more}]
+
     def _clean(self, keep):
         files = sorted(self.folder.glob("screen-*.png"))
         for file in files[: max(0, len(files) - keep)]:
@@ -241,7 +282,7 @@ class Controller:
                 pass  # Open in a viewer. The next screenshot tries again.
 
     def _do_screenshot(self, args, epoch):
-        how, area = _choice(args, "as", ("image", "file"), "image"), _choice(args, "area", AREA, "screen")
+        how, area = _choice(args, "as", LOOK[1:], "image"), _choice(args, "area", AREA, "screen")
         return self._look(self._monitor(args), how, area, epoch)
 
     def _do_list_windows(self, args, epoch):
@@ -441,13 +482,14 @@ class Controller:
 
 
 BUTTONS = ("left", "right", "middle")
-LOOK = ("none", "image", "file")
+LOOK = ("none", "image", "file", "text")
 AREA = ("screen", "window")
 
 _MONITOR = {"type": "integer", "description": "1 is the main monitor (default)."}
 _LOOK = {
     "type": "string", "enum": list(LOOK),
-    "description": "Take a screenshot afterwards: image returns it, file returns a path to open. Default none.",
+    "description": "See the result: text lists the buttons, fields and text of the window in front with their positions, which is "
+                   "quickest as there is no picture to open. image returns a picture, file a path to open. Default none.",
 }
 _AREA = {
     "type": "string", "enum": list(AREA),
@@ -473,16 +515,16 @@ TOOLS = [
     _tool("screenshot",
           "See the user's whole screen. Use this when they ask you to look at or check something; do not ask which app. "
           "Use as=file if you can only read text output.",
-          {"monitor": _MONITOR, "as": {"type": "string", "enum": ["image", "file"], "description": "Default image."},
+          {"monitor": _MONITOR, "as": {"type": "string", "enum": list(LOOK[1:]), "description": "As in look. Default image."},
            "area": _AREA}, read_only=True),
     _tool("steps",
           'Much faster than single calls. On a command line use steps=- and stdin: '
-          '[{"tool":"click","x":8,"y":4},{"tool":"type_text","text":"Hi","look":"file"}]. '
+          '[{"tool":"click","x":8,"y":4},{"tool":"type_text","text":"Hi","look":"text"}]. '
           "Use it whenever you know the next steps. All positions are from the picture you had before this call. "
           "Stops at the first step that fails. End with look on the last step to see the result.",
           {"steps": {"type": "array", "items": {"type": "object", "properties": {"tool": {"type": "string"}}, "required": ["tool"]},
                      "description": 'For example [{"tool":"click","x":800,"y":450},{"tool":"wait","seconds":1},'
-                                    '{"tool":"type_text","text":"Hello","look":"file"}]'}}, ("steps",)),
+                                    '{"tool":"type_text","text":"Hello","look":"text"}]'}}, ("steps",)),
     _tool("click", "Move the pointer there and click. Use this to open and pick things, such as the Start button, icons, menus and fields.",
           {"x": _X, "y": _Y, "monitor": _MONITOR, "button": {"type": "string", "enum": list(BUTTONS)},
            "clicks": {"type": "integer", "description": "2 for a double click."}, "look": _LOOK, "area": _AREA}, ("x", "y")),

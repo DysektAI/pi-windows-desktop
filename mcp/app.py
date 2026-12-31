@@ -26,6 +26,7 @@ except Exception:
     raise
 from controller import Controller  # noqa: E402
 from keys import Keys  # noqa: E402
+from reader import read  # noqa: E402
 from web import make_server  # noqa: E402
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -243,7 +244,7 @@ def main():
     sys.stdout = sys.stderr = open(HOME / "app.log", "w", encoding="utf-8", buffering=1)  # There is no console.
 
     events = queue.Queue()
-    controller = Controller(driver, HOME / "screens", lambda *event: events.put(("show", *event)))
+    controller = Controller(driver, HOME / "screens", lambda *event: events.put(("show", *event)), read=read)
     token = secrets.token_urlsafe(32)
     server = make_server(controller, token)
     threading.Thread(target=server.serve_forever, daemon=True).start()

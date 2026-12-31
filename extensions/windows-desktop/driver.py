@@ -297,27 +297,31 @@ def _window_box(hwnd):
         return None
     return rect.left, rect.top, rect.right, rect.bottom
 
-def front_window():
-    """The area of the window in front with its menus and dialogs, or None for the desktop and taskbar."""
+def front_handles():
+    """The window in front with its menus and dialogs, or nothing for the desktop and taskbar."""
     GA_ROOTOWNER = 3
     owner = lambda hwnd: user32.GetAncestor(ctypes.wintypes.HWND(hwnd), GA_ROOTOWNER)
     front = user32.GetForegroundWindow()
     if not front:
-        return None
+        return []
     name = ctypes.create_unicode_buffer(64)
     user32.GetClassNameW(ctypes.wintypes.HWND(front), name, 64)
     if name.value in ('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd'):
-        return None
-    main, boxes = owner(front), []
+        return []
+    main, handles = owner(front), []
 
     @ctypes.WINFUNCTYPE(ctypes.wintypes.BOOL, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
     def add(hwnd, lparam):
-        if hwnd == front or owner(hwnd) == main:
-            boxes.append(_window_box(hwnd))
+        if (hwnd == front or owner(hwnd) == main) and _window_box(hwnd):
+            handles.append(hwnd)
         return True
 
     user32.EnumWindows(add, 0)
-    boxes = [box for box in boxes if box]
+    return handles
+
+def front_window():
+    """The area those windows cover as left, top, right, bottom, or None."""
+    boxes = [box for box in map(_window_box, front_handles()) if box]
     if not boxes:
         return None
     left, top, right, bottom = zip(*boxes)
@@ -334,16 +338,22 @@ def _crop(monitor, area):
         return monitor
     return {'left': left, 'top': top, 'width': width, 'height': height}
 
+def _monitor(sct, display_idx):
+    # MSS index zero is the combined desktop. Put the primary physical monitor first.
+    monitors = sorted(sct.monitors[1:], key=lambda monitor: not monitor.get("is_primary", False))
+    if not 0 <= display_idx < len(monitors):
+        raise ValueError(f"Display index {display_idx} is out of range for {len(monitors)} monitors.")
+    return monitors[display_idx]
+
+def monitor_area(display_idx=0):
+    with mss.mss() as sct:
+        return _monitor(sct, display_idx)
+
 def capture_screenshot(display_idx=0, max_dimension=None, area=None):
     """area is left, top, right, bottom on the desktop; display_bounds in the result says what was captured."""
     with mss.mss() as sct:
-        # MSS index zero is the combined desktop. Put the primary physical monitor first.
-        monitors = sorted(sct.monitors[1:], key=lambda monitor: not monitor.get("is_primary", False))
-        if not 0 <= display_idx < len(monitors):
-            raise ValueError(f"Display index {display_idx} is out of range for {len(monitors)} monitors.")
-        target_monitor = monitors[display_idx]
-        if area:
-            target_monitor = _crop(target_monitor, area)
+        monitor = _monitor(sct, display_idx)
+        target_monitor = _crop(monitor, area) if area else monitor
 
         shot = sct.grab(target_monitor)
         img = Image.frombytes('RGB', shot.size, shot.bgra, 'raw', 'BGRX')
@@ -371,7 +381,7 @@ def capture_screenshot(display_idx=0, max_dimension=None, area=None):
             'original_width': orig_w,
             'original_height': orig_h,
             'scale': scale,
-            'cropped': target_monitor is not monitors[display_idx],
+            'cropped': target_monitor is not monitor,
             'cursor': {'x': cur_x, 'y': cur_y},
             'display_bounds': {
                 'left': target_monitor['left'],
