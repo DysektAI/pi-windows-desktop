@@ -2,6 +2,7 @@ import base64
 import ctypes
 import http.client
 import json
+import math
 from pathlib import Path
 import sys
 import tempfile
@@ -70,7 +71,7 @@ class ControllerTests(unittest.TestCase):
         self.folder = Path(folder.name) / "screens"
         self.desktop, self.shown, self.slept = FakeDesktop(), [], 0
         self.on_sleep = lambda: None
-        self.control = Controller(self.desktop, self.folder, lambda *e: self.shown.append(e), self._sleep)
+        self.control = Controller(self.desktop, self.folder, lambda *e: self.shown.append(e), self._sleep, lambda: self.slept)
 
     def _sleep(self, seconds):
         self.slept += seconds
@@ -91,7 +92,7 @@ class ControllerTests(unittest.TestCase):
     def test_everything_is_refused_while_off(self):
         self.assertFalse(self.control.on)
         good = {"x": 1, "y": 1, "to_x": 2, "to_y": 2, "amount": 1, "text": "a", "keys": "enter", "window": "Notes",
-                "seconds": 1, "steps": [{"tool": "wait", "seconds": 1}]}
+                "seconds": 1, "steps": [{"tool": "wait", "seconds": 1}], "points": [[1, 1], [2, 2]]}
         for name, schema in SCHEMAS.items():
             with self.subTest(name):
                 self.refused(OFF, name, **{k: good[k] for k in schema["required"]})
@@ -121,7 +122,85 @@ class ControllerTests(unittest.TestCase):
         self.on()
         self.run_tool("move", x=1500, y=800)
         self.assertGreater(len(self.desktop.path), 60)
-        self.assertGreater(self.slept, 1)
+        self.assertGreater(self.slept, 0.8)
+
+    def circle(self, count=12):
+        points = [[800 + 300 * math.cos(i * math.tau / count), 450 + 300 * math.sin(i * math.tau / count)] for i in range(count)]
+        return [*points, points[0]]
+
+    def test_a_path_is_one_round_even_motion(self):
+        self.on()
+        self.run_tool("move", x=1100, y=450)
+        self.desktop.path.clear()
+        self.slept = 0
+        self.run_tool("path", points=self.circle(), seconds=2)
+        path = self.desktop.path
+        self.assertAlmostEqual(self.slept, 2.2, delta=0.1)  # No pause anywhere, only the way to its start.
+        for x, y in path:
+            self.assertAlmostEqual(math.dist((x, y), (1280, 720)), 480, delta=3)
+        steps = [math.dist(a, b) for a, b in zip(path, path[1:])]
+        middle = steps[len(steps) // 4 : -len(steps) // 4]
+        self.assertLess(max(middle) - min(middle), 3)
+        self.assertLess(max(steps), 20)
+        self.assertEqual(self.desktop.log, [])
+
+    def test_a_slow_moment_does_not_change_the_speed(self):
+        self.on()
+        self.control.clock = lambda: self.slept * 2  # Every wait takes twice as long as asked.
+        self.run_tool("path", points=self.circle(), seconds=4)
+        self.assertLess(self.slept, 3)
+
+    def test_a_path_cannot_be_too_fast_to_follow(self):
+        self.on()
+        self.run_tool("move", x=1100, y=450)
+        self.slept = 0
+        self.run_tool("path", points=self.circle(), seconds=0.01)
+        self.assertGreater(self.slept, 0.7)
+
+    def test_a_path_can_have_corners(self):
+        self.on()
+        self.run_tool("path", points=[[100, 100], [900, 100], [900, 500]], smooth=False, hold=True)
+        self.assertLessEqual(max(x for x, _ in self.desktop.path), 1441)
+        self.assertEqual([e[0] for e in self.desktop.log], ["down", "up"])
+        self.assertEqual(self.desktop.log[1][2], (1440, 800))
+
+    def test_a_bad_path_moves_nothing(self):
+        self.on()
+        self.refused("a list of 2 to", "path", points=[[1, 1]])
+        self.refused("must look like [x, y]", "path", points=[[1, 1], [2]])
+        self.refused("must be a number", "path", points=[[1, 1], [2, "a"]])
+        self.refused("outside", "path", points=[[1, 1], [9999, 1]])
+        self.refused("true or false", "path", points=[[1, 1], [2, 2]], hold="yes")
+        self.refused("at most 20", "path", points=[[1, 1], [2, 2]], seconds=21)
+        self.assertEqual((self.desktop.path, self.desktop.log), ([], []))
+
+    def test_a_path_that_stands_still_ends(self):
+        self.on()
+        self.run_tool("path", points=[[5, 5], [5, 5]], seconds=1)
+        self.assertEqual(self.desktop.at, (8, 8))
+
+    def test_switching_off_or_grabbing_the_mouse_ends_a_path(self):
+        self.on()
+
+        def off():
+            if self.desktop.log and self.slept > 2 and self.control.on:
+                self.control.switch(False)
+                self.moved = len(self.desktop.path)
+
+        self.on_sleep = off
+        self.refused("turned desktop access off", "path", points=self.circle(), seconds=5, hold=True)
+        self.assertEqual(len(self.desktop.path), self.moved)
+        self.assertEqual([e[0] for e in self.desktop.log], ["down", "up"])
+        self.on_sleep = lambda: None
+        self.on()
+        count = len(self.desktop.path)
+
+        def grab():
+            if len(self.desktop.path) == count + 60:
+                self.desktop.at = (5, 900)
+
+        self.on_sleep = grab
+        self.refused("the user is moving the mouse", "path", points=self.circle(), seconds=5)
 
     def test_moving_the_mouse_stops_the_agent(self):
         self.on()
@@ -303,7 +382,6 @@ class ControllerTests(unittest.TestCase):
 
     def test_steps_end_before_the_client_gives_up(self):
         self.on()
-        self.control.clock = lambda: self.slept
         self.refused("in a new one", "steps", steps=[{"tool": "wait", "seconds": 10}] * 20)
         self.assertLess(self.slept, 80)
 

@@ -46,6 +46,7 @@ Codex, Claude and others. One app runs, however many clients connect.
   stays while the agent thinks and goes away when the agent says it is done, or after 20 seconds
   without a new action (45 when controlling). None of this appears in screenshots, and clicks pass through it.
 - **It can work in one go.** `steps` runs up to 30 actions in one call, so there is no wait between them.
+  `path` moves the pointer through many points in one smooth motion, for circles, shapes and drawing.
 - **You can stop it.** Press Esc while an agent is controlling the desktop, or up to 45 seconds after its
   last action, and access switches off at once. The button says so while Esc works. That Esc does not
   reach the program below, and an agent pressing Esc itself does not count. Moving the mouse stops a

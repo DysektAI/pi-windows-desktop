@@ -5,6 +5,7 @@ further prompts. Nothing here can turn it on; only the app's button and hotkey d
 """
 
 import base64
+import bisect
 import ctypes
 import math
 from datetime import datetime
@@ -13,7 +14,10 @@ import threading
 import time
 
 MAX_IMAGE = 1600  # Longest side of a screenshot, close to what vision models keep.
-SPEED = 1100  # Pointer speed in pixels per second, slow enough to follow.
+SPEED = 1800  # Pointer speed in pixels per second, slow enough to follow.
+TOP_SPEED = 5000  # Fastest an agent may ask for.
+FRAME = 1 / 120  # Seconds between pointer positions.
+MAX_POINTS, MAX_PATH = 200, 20  # Points in a path, and the seconds it may take.
 PAUSE = 0.25  # Rest on the target before pressing, so you can see what will be clicked.
 KEY_DELAY = 0.015
 MAX_STEPS = 30
@@ -54,6 +58,34 @@ def _choice(args, name, choices, default):
     return value
 
 
+def _ease(t, ramp):
+    """Share of the way done at time t: speeds up during `ramp`, keeps an even speed, then slows down."""
+    top = 1 / (1 - ramp)
+    if t < ramp:
+        return top * t * t / (2 * ramp)
+    if t > 1 - ramp:
+        return 1 - top * (1 - t) ** 2 / (2 * ramp)
+    return top * (t - ramp / 2)
+
+
+def _curve(points):
+    """A smooth line through all the points (Catmull-Rom). It closes without a corner if it ends where it began."""
+    points = [p for i, p in enumerate(points) if i == 0 or p != points[i - 1]]
+    if len(points) < 3:
+        return points if len(points) > 1 else points * 2
+    closed = points[0] == points[-1]
+    ends = [points[-2] if closed else points[0], *points, points[1] if closed else points[-1]]
+    line = [points[0]]
+    for a, b, c, d in zip(ends, ends[1:], ends[2:], ends[3:]):
+        for step in range(1, 17):
+            t = step / 16
+            line.append(tuple(
+                0.5 * (2 * q + (r - p) * t + (2 * p - 5 * q + 4 * r - s) * t**2 + (3 * q - p - 3 * r + s) * t**3)
+                for p, q, r, s in zip(a, b, c, d)
+            ))
+    return line
+
+
 class Controller:
     """Runs one action at a time. `show(kind, monitor, label)` tells the user what is happening.
 
@@ -66,6 +98,7 @@ class Controller:
         self._on = threading.Event()
         self._busy = threading.Lock()
         self._views = {}  # monitor -> geometry of its last screenshot
+        self._left = None  # Where the agent last put the pointer.
         self._epoch = 0  # Changes with every switch, so an action never survives off and on again.
 
     # ── switch ──────────────────────────────────────────────────────────────
@@ -244,21 +277,31 @@ class Controller:
             raise Refused("Stopped: the user is moving the mouse. Take a new screenshot before you continue.")
 
     def _glide(self, target, epoch):
-        at = start = self.driver.get_cursor_position()
-        self._hands_off(at, epoch, 0.15)
-        distance = math.dist(start, target)
-        steps = max(1, round(min(1.4, max(0.2, distance / SPEED)) * 60)) if distance > 1 else 1
-        for i in range(1, steps + 1):
+        start = self.driver.get_cursor_position()
+        if start != self._left:  # Not where the agent left it, so see whether you are still moving it.
+            self._hands_off(start, epoch, 0.15)
+        seconds = min(1.0, max(0.18, math.dist(start, target) / SPEED))
+        return self._travel([start, target], seconds, 0.45, epoch)
+
+    def _travel(self, route, seconds, ramp, epoch):
+        """Follows the route in one motion. Timed by the clock, so a slow moment does not slow the pointer down."""
+        lengths = [0.0]
+        for a, b in zip(route, route[1:]):
+            lengths.append(lengths[-1] + math.dist(a, b))
+        at, start, t = self.driver.get_cursor_position(), self.clock(), 0.0
+        while t < 1:
+            self.sleep(FRAME)
             self._check(epoch)
             self._same(at)
-            t = i / steps
-            t = t * t * (3 - 2 * t)
-            self.driver.set_cursor_position(
-                round(start[0] + (target[0] - start[0]) * t), round(start[1] + (target[1] - start[1]) * t)
-            )
+            t = min(1.0, (self.clock() - start) / seconds)
+            along = lengths[-1] * _ease(t, ramp)
+            i = min(max(bisect.bisect_right(lengths, along), 1), len(route) - 1)
+            part = lengths[i] - lengths[i - 1]
+            share = min(1.0, (along - lengths[i - 1]) / part) if part else 1.0
+            (ax, ay), (bx, by) = route[i - 1], route[i]
+            self.driver.set_cursor_position(round(ax + (bx - ax) * share), round(ay + (by - ay) * share))
             # Windows keeps the pointer inside the monitors, so read where it really went.
-            at = self.driver.get_cursor_position()
-            self.sleep(1 / 60)
+            at = self._left = self.driver.get_cursor_position()
         return at
 
     def _press(self, button):
@@ -270,6 +313,38 @@ class Controller:
         self.show("control", self._monitor(args), "Moving")
         self._glide(target, epoch)
         return [{"type": "text", "text": "Moved."}]
+
+    def _do_path(self, args, epoch):
+        points = args.get("points")
+        if not isinstance(points, list) or not 2 <= len(points) <= MAX_POINTS:
+            raise Refused(f"points must be a list of 2 to {MAX_POINTS} positions.")
+        route = []
+        for point in points:
+            if not isinstance(point, list) or len(point) != 2:
+                raise Refused("Each point must look like [x, y].")
+            route.append(self._point({"x": point[0], "y": point[1], "monitor": self._monitor(args)}))
+        smooth, hold = args.get("smooth", True), args.get("hold", False)
+        if not isinstance(smooth, bool) or not isinstance(hold, bool):
+            raise Refused("smooth and hold must be true or false.")
+        if smooth:
+            route = _curve(route)
+        length = sum(math.dist(a, b) for a, b in zip(route, route[1:]))
+        seconds = _number(args, "seconds", min(MAX_PATH, max(0.3, length / SPEED)))
+        if not 0 < seconds <= MAX_PATH:
+            raise Refused(f"seconds must be more than 0 and at most {MAX_PATH}.")
+        self.show("control", self._monitor(args), "Dragging" if hold else "Moving")
+        at = self._glide(route[0], epoch)
+        if hold:
+            self._hands_off(at, epoch, PAUSE)
+            self._press("left")
+        try:
+            at = self._travel(route, max(seconds, length / TOP_SPEED), 0.1, epoch)
+            if hold:
+                self._hands_off(at, epoch, 0.1)
+        finally:
+            if hold:
+                self.driver.mouse_button("left", False)
+        return [{"type": "text", "text": "Followed the path."}]
 
     def _do_click(self, args, epoch):
         target = self._point(args)
@@ -393,6 +468,13 @@ TOOLS = [
     _tool("click", "Move the pointer there and click. Use this to open and pick things, such as the Start button, icons, menus and fields.",
           {"x": _X, "y": _Y, "monitor": _MONITOR, "button": {"type": "string", "enum": list(BUTTONS)},
            "clicks": {"type": "integer", "description": "2 for a double click."}, "look": _LOOK}, ("x", "y")),
+    _tool("path", "Move the pointer along many points in one smooth motion, for circles, shapes and drawing. Never do that with many moves.",
+          {"points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}},
+                      "description": "Positions as [[x,y],...] on the last screenshot. 12 to 24 make a good circle. End on the first point to close it."},
+           "seconds": {"type": "number", "description": f"How long it takes, at most {MAX_PATH}. A calm speed by default."},
+           "smooth": {"type": "boolean", "description": "Curve through the points (default). false draws straight lines and corners."},
+           "hold": {"type": "boolean", "description": "Keep the left button down, to draw or drag."},
+           "monitor": _MONITOR, "look": _LOOK}, ("points",)),
     _tool("move", "Move the pointer, for example to show a tooltip.", {"x": _X, "y": _Y, "monitor": _MONITOR, "look": _LOOK}, ("x", "y")),
     _tool("drag", "Drag with the left button.",
           {"x": _X, "y": _Y, "to_x": _X, "to_y": _Y, "monitor": _MONITOR, "look": _LOOK}, ("x", "y", "to_x", "to_y")),
