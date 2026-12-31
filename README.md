@@ -44,7 +44,10 @@ Codex, Claude and others. One app runs, however many clients connect.
 - **You can follow it.** The pointer glides to its target and rests there before a click. A light
   blue outline means an agent is looking, a darker one that it is controlling. The outline does not
   appear in screenshots and clicks pass through it.
-- **You can take over.** Move the mouse to stop a pointer action, or switch access off to stop anything.
+- **You can stop it.** Press Esc while an agent is controlling the desktop, or up to 30 seconds after its
+  last action, and access switches off at once. The button says so while Esc works. That Esc does not
+  reach the program below, and an agent pressing Esc itself does not count. Moving the mouse stops a
+  pointer action without switching access off.
 
 While access is on, any connected agent sees the whole screen, sends it to its AI provider, and can
 click and type as you. Text on a web page can try to mislead an agent, so switch access off when
@@ -56,9 +59,10 @@ Install the requirements, then add this command to a client. It opens the app wh
 python C:\path\to\pi-windows-desktop\mcp\connect.py
 ```
 
-Drag the button to move it. Right-click it to quit. Settings, the log and up to five recent
-screenshots are in `%USERPROFILE%\.agent-desktop`. Switching access off deletes the screenshots.
-Clients that only show text can ask for `as=file` and open the picture from there.
+Drag the button to move it. Right-click it to quit. Settings, the log and saved
+screenshots are in `%USERPROFILE%\.agent-desktop`. Clients that only show text can ask for `as=file` and
+open the picture from `screens` there. The newest 50 stay on disk so chats can show them. Delete them
+whenever you like.
 
 ## Screenshot processing
 

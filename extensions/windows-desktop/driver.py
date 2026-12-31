@@ -274,7 +274,9 @@ def focus_window(target):
         return False, "Window not found matching: " + str(target)
 
     SW_RESTORE = 9
-    user32.ShowWindow(hwnd_target, SW_RESTORE)
+    # Restoring a maximized window would shrink it, so only bring back minimized ones.
+    if user32.IsIconic(hwnd_target):
+        user32.ShowWindow(hwnd_target, SW_RESTORE)
     time.sleep(0.05)
     user32.SetForegroundWindow(hwnd_target)
     return True, f"Focused window hwnd {hwnd_target}"

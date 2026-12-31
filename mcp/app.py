@@ -1,4 +1,4 @@
-"""The desktop app: the Agents button, the outline, the hotkey, and the server agents talk to."""
+"""The desktop app: the Agents button, the outline, the keys, and the server agents talk to."""
 
 import ctypes
 from ctypes import wintypes
@@ -9,12 +9,14 @@ import queue
 import secrets
 import sys
 import threading
+import time
 import tkinter as tk
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "extensions/windows-desktop")]
 import driver  # noqa: E402  Sets DPI awareness, so it must come before any window.
 from connect import HOME  # noqa: E402
 from controller import Controller  # noqa: E402
+from keys import Keys  # noqa: E402
 from web import make_server  # noqa: E402
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -31,7 +33,7 @@ kernel32.CreateMutexW.restype = wintypes.HANDLE
 BLUE, DEEP, GREY = "#4c9dff", "#1f6feb", "#5b6270"
 EDGE = {"look": 3, "control": 5}  # Outline thickness in pixels.
 LINGER = 1200  # Milliseconds the outline stays after an action, so it does not flicker between steps.
-HOTKEY = "Ctrl+Alt+End"
+STOPPABLE = 30  # Seconds Esc keeps working after an action, because agents think between steps.
 
 
 def style(window, click_through):
@@ -83,7 +85,7 @@ class Outline:
         bars = [(x, y, w, edge), (x, y + h - edge, w, edge), (x, y, edge, h), (x + w - edge, y, edge, h)]
         new = [self._window(color, *bar) for bar in bars]
         tag = self._window(color, x, y)
-        tk.Label(tag, text=label, bg=color, fg="white", font=("Segoe UI", 9), padx=10, pady=2).pack()
+        tk.Label(tag, text=f"{label}  ·  Esc to stop" if edge == EDGE["control"] else label, bg=color, fg="white", font=("Segoe UI", 9), padx=10, pady=2).pack()
         tag.update_idletasks()
         tag.geometry(f"+{x + (w - tag.winfo_reqwidth()) // 2}+{y + edge}")
         for window in (*new, tag):
@@ -101,6 +103,7 @@ class Button:
 
     def __init__(self, root, controller, quit_app):
         self.root, self.controller, self.place = root, controller, HOME / "button.json"
+        self.stoppable = False
         root.withdraw()  # Shown only once it can no longer take the focus from what you are doing.
         root.overrideredirect(True)
         root.attributes("-topmost", True)
@@ -150,19 +153,8 @@ class Button:
 
     def refresh(self):
         on = self.controller.on
-        self.label.config(text="● Agents on" if on else "○ Agents off", bg=DEEP if on else GREY)
+        self.label.config(text="○ Agents off" if not on else "● Esc to stop" if self.stoppable else "● Agents on", bg=DEEP if on else GREY)
         self.root.config(bg=DEEP if on else GREY)
-
-
-def hotkey(events):
-    """Runs in its own thread, because Windows sends hotkeys to the thread that asked."""
-    if not user32.RegisterHotKey(None, 1, 0x4000 | 0x1 | 0x2, 0x23):  # NOREPEAT, ALT, CTRL, End
-        print(f"{HOTKEY} is taken by another program. Use the button.", file=sys.stderr, flush=True)
-        return
-    message = wintypes.MSG()
-    while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
-        if message.message == 0x0312:
-            events.put(("hotkey",))
 
 
 def main():
@@ -178,7 +170,6 @@ def main():
     token = secrets.token_urlsafe(32)
     server = make_server(controller, token)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    threading.Thread(target=hotkey, args=(events,), daemon=True).start()
 
     root = tk.Tk()
     outline = Outline(root)
@@ -191,18 +182,43 @@ def main():
 
     button = Button(root, controller, quit_app)
 
+    def stop():
+        """Esc was pressed. Returns whether there was anything to stop."""
+        if not controller.on:
+            return False
+        controller.switch(False)
+        events.put(("off",))
+        return True
+
+    keys = Keys(stop, lambda: events.put(("hotkey",)))
+    keys.start()
+    busy, until = False, 0.0
+
     def pump():
+        nonlocal busy, until
         try:
             while True:
                 kind, *event = events.get_nowait()
                 if kind == "hotkey":
                     button.toggle()
+                elif kind == "off":
+                    button.refresh()
                 else:
                     outline.show(*event)
+                    now = time.monotonic()
+                    if event[0] == "control" or busy or now < until:
+                        busy, until = event[0] != "done", now + STOPPABLE
         except queue.Empty:
             pass
         if not controller.on and outline.shown and not outline.timer:
             outline.hide()
+        if not controller.on:
+            busy, until = False, 0.0
+        stoppable = busy or time.monotonic() < until
+        keys.watch(stoppable or keys.holding)
+        if stoppable != button.stoppable:
+            button.stoppable = stoppable
+            button.refresh()
         root.after(40, pump)
 
     # Written last and in one step, so a client never reads half of it.

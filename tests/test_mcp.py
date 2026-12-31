@@ -1,4 +1,5 @@
 import base64
+import ctypes
 import http.client
 import json
 from pathlib import Path
@@ -6,9 +7,12 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp"))
+import controller  # noqa: E402
 from controller import Controller, OFF, Refused, SCHEMAS, TOOLS  # noqa: E402
+from keys import ESC, INJECTED, KeyEvent, Keys  # noqa: E402
 from protocol import handle  # noqa: E402
 from web import make_server  # noqa: E402
 
@@ -39,11 +43,8 @@ class FakeDesktop:
         self.at = (x, y)
         self.path.append(self.at)
 
-    def mouse_click(self, *args):
-        self.log.append(("click", *args))
-
     def mouse_button(self, button, down):
-        self.log.append(("down" if down else "up", self.at))
+        self.log.append(("down" if down else "up", button, self.at))
 
     def mouse_scroll(self, amount):
         self.log.append(("scroll", amount))
@@ -97,10 +98,10 @@ class ControllerTests(unittest.TestCase):
     def test_click_lands_where_the_picture_shows_it(self):
         self.on()
         self.run_tool("click", x=800, y=450)
-        self.assertEqual(self.desktop.log, [("click", 1280, 720, "left", 1)])
+        self.assertEqual(self.desktop.log, [("down", "left", (1280, 720)), ("up", "left", (1280, 720))])
         self.run_tool("screenshot", monitor=2)
         self.run_tool("click", x=0, y=0, monitor=2, button="right", clicks=2)
-        self.assertEqual(self.desktop.log[-1], ("click", -1920, 0, "right", 2))
+        self.assertEqual(self.desktop.log[2:], [("down", "right", (-1920, 0)), ("up", "right", (-1920, 0))] * 2)
 
     def test_positions_need_a_screenshot_of_that_monitor(self):
         self.control.switch(True)
@@ -190,16 +191,76 @@ class ControllerTests(unittest.TestCase):
         self.run_tool("press_keys", keys="Ctrl+Shift+T")
         self.assertEqual(self.desktop.log, [("keys", ["ctrl", "shift", "t"])])
 
-    def test_files_are_few_and_go_away_when_off(self):
+    @patch.object(controller, "KEEP_FILES", 5)
+    def test_only_the_newest_pictures_stay(self):
         self.control.switch(True)
         for _ in range(8):
-            [item] = self.run_tool("screenshot", **{"as": "file"})
+            item, link = self.run_tool("screenshot", **{"as": "file"})
         files = sorted(self.folder.glob("*"))
         self.assertEqual(len(files), 5)
         self.assertIn(str(files[-1]), item["text"])
         self.assertEqual(files[-1].read_bytes(), b"picture")
+        self.assertEqual((link["type"], link["uri"]), ("resource_link", files[-1].as_uri()))
+        # A chat may still show them.
         self.control.switch(False)
+        self.assertEqual(sorted(self.folder.glob("*")), files)
+
+    def test_a_picture_saved_while_switching_off_is_removed(self):
+        self.control.switch(True)
+        real = Path.write_bytes
+
+        def write(path, data):
+            self.control.switch(False)
+            return real(path, data)
+
+        with patch.object(Path, "write_bytes", write):
+            self.refused("Stopped", "screenshot", **{"as": "file"})
         self.assertEqual(list(self.folder.glob("*")), [])
+
+    def test_no_click_after_switching_off_in_the_last_wait(self):
+        self.on()
+        self.on_sleep = lambda: self.desktop.at == (1280, 720) and self.control.switch(False)
+        self.refused("Stopped", "click", x=800, y=450)
+        self.assertEqual(self.desktop.log, [])
+
+    def test_switching_off_stops_the_second_click(self):
+        self.on()
+        self.on_sleep = lambda: len(self.desktop.log) == 2 and self.control.switch(False)
+        self.refused("Stopped", "click", x=800, y=450, clicks=2)
+        self.assertEqual([e[0] for e in self.desktop.log], ["down", "up"])
+
+    def test_an_action_that_waited_through_off_and_on_does_not_run(self):
+        self.on()
+        self.control._busy.acquire()
+        result = []
+
+        def ask():
+            try:
+                self.run_tool("press_keys", keys="enter")
+            except Refused as reason:
+                result.append(str(reason))
+
+        waiting = threading.Thread(target=ask)
+        real = self.control._busy
+        reached = threading.Event()
+
+        class Lock:
+            def __enter__(self):
+                reached.set()
+                real.acquire()
+
+            def __exit__(self, *_):
+                real.release()
+
+        self.control._busy = Lock()
+        waiting.start()
+        reached.wait(5)
+        self.control.switch(False)
+        self.control.switch(True)
+        real.release()
+        waiting.join(5)
+        self.assertIn("Stopped", result[0])
+        self.assertEqual(self.desktop.log, [])
 
     def test_look_returns_the_result_with_the_action(self):
         self.on()
@@ -211,6 +272,38 @@ class ControllerTests(unittest.TestCase):
         self.refused("outside", "click", x=9999, y=1)
         self.run_tool("click", x=5, y=5)
         self.assertEqual([e[0] for e in self.shown], ["look", "done", "done", "control", "done"])
+
+
+class EscTests(unittest.TestCase):
+    def setUp(self):
+        self.on, self.stops = True, 0
+        self.keys = Keys(self.stop, lambda: None)
+
+    def stop(self):
+        was, self.on = self.on, False
+        self.stops += was
+        return was
+
+    def press(self, kind=0x100, code=ESC, flags=0):
+        """Returns whether the key was kept from the program below."""
+        event = KeyEvent(code=code, flags=flags)
+        with patch("keys.user32") as user32:
+            user32.CallNextHookEx.return_value = 0
+            return self.keys._key(0, kind, ctypes.addressof(event)) == 1
+
+    def test_your_esc_stops_the_agent_and_goes_no_further(self):
+        self.assertTrue(self.press())
+        self.assertEqual(self.stops, 1)
+        self.assertTrue(self.press())  # Held down: Windows repeats it.
+        self.assertTrue(self.press(0x101))
+        self.assertFalse(self.press())  # The next one is an ordinary Esc again.
+        self.assertEqual(self.stops, 1)
+
+    def test_other_keys_and_the_agents_own_esc_pass(self):
+        self.assertFalse(self.press(flags=INJECTED))
+        self.assertFalse(self.press(code=0x41))
+        self.assertFalse(self.press(0x101))
+        self.assertEqual(self.stops, 0)
 
 
 class ProtocolTests(unittest.TestCase):

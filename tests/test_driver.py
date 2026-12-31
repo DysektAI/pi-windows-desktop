@@ -35,6 +35,14 @@ class WindowsDesktopDriverTests(unittest.TestCase):
                     driver.capture_screenshot(index)
         self.assertEqual([call.args[0] for call in capture.grab.call_args_list], [primary, secondary])
 
+    def test_focus_restores_only_minimized_windows(self):
+        for minimized in (False, True):
+            with self.subTest(minimized=minimized), patch.object(driver, "user32") as user32:
+                user32.IsIconic.return_value = minimized
+                self.assertTrue(driver.focus_window(42)[0])
+                self.assertEqual(user32.ShowWindow.called, minimized)
+                user32.SetForegroundWindow.assert_called_once_with(42)
+
     def test_screenshot_uses_raw_pixels_without_image_math(self):
         monitor = {"left": 0, "top": 0, "width": 4, "height": 2}
         capture = MagicMock()

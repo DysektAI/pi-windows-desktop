@@ -7,6 +7,7 @@ further prompts. Nothing here can turn it on; only the app's button and hotkey d
 import base64
 import ctypes
 import math
+from datetime import datetime
 from pathlib import Path
 import threading
 import time
@@ -16,13 +17,14 @@ SPEED = 1100  # Pointer speed in pixels per second, slow enough to follow.
 PAUSE = 0.25  # Rest on the target before pressing, so you can see what will be clicked.
 KEY_DELAY = 0.015
 MAX_TEXT = 2000  # About a minute of typing, well inside the time clients wait.
-KEEP_FILES = 5
+KEEP_FILES = 50  # Chats show these pictures from disk, so they outlive the action.
 TOUCH = 6  # Pixels the pointer may be off before it counts as you moving it.
 
 OFF = (
     "Desktop access is off. Ask the user to turn it on with the Agents button on their screen or "
     "Ctrl+Alt+End, then try again. Do not look for another way to see or control the desktop."
 )
+SHOW = "If your reply can include images, include this one, so the user sees what you saw."
 
 
 class Refused(Exception):
@@ -58,9 +60,7 @@ class Controller:
         self._on = threading.Event()
         self._busy = threading.Lock()
         self._views = {}  # monitor -> geometry of its last screenshot
-        self._shots = 0
         self._epoch = 0  # Changes with every switch, so an action never survives off and on again.
-        self._clean(0)
 
     # ── switch ──────────────────────────────────────────────────────────────
 
@@ -75,11 +75,10 @@ class Controller:
         else:
             self._on.clear()
             self._views = {}
-            self._clean(0)
 
     def _check(self, epoch):
         if not self.on or epoch != self._epoch:
-            raise Refused("Stopped: the user turned desktop access off. " + OFF)
+            raise Refused("Stopped: the user turned desktop access off. Do not continue this task until they say so. " + OFF)
 
     # ── entry point ─────────────────────────────────────────────────────────
 
@@ -91,10 +90,11 @@ class Controller:
         unknown = set(args) - set(SCHEMAS[tool]["properties"])
         if unknown:
             raise Refused(f"{tool} has no input named {', '.join(sorted(unknown))}.")
+        epoch = self._epoch
+        if not self.on:
+            raise Refused(OFF)
         with self._busy:
-            if not self.on:
-                raise Refused(OFF)
-            epoch = self._epoch
+            self._check(epoch)  # The switch may have changed while an earlier action was running.
             try:
                 content = action(args, epoch)
                 look = args.get("look", "none") if tool != "screenshot" else "none"
@@ -132,12 +132,19 @@ class Controller:
         }
         note = f"Monitor {monitor}, {shot['width']}x{shot['height']}. Use pixel positions in this image as x and y."
         if how == "file":
-            self._shots += 1
             self.folder.mkdir(parents=True, exist_ok=True)
-            file = self.folder / f"screen-{self._shots:06d}.png"
+            file = self.folder / f"screen-{datetime.now():%Y%m%d-%H%M%S-%f}.png"
             file.write_bytes(base64.b64decode(shot["image_b64"]))
+            try:
+                self._check(epoch)
+            except Refused:
+                file.unlink()
+                raise
             self._clean(KEEP_FILES)
-            return [{"type": "text", "text": f"{note}\nOpen this image to see the screen: {file}"}]
+            return [
+                {"type": "text", "text": f"{note}\nOpen this image to see the screen: {file}\n{SHOW}"},
+                {"type": "resource_link", "uri": file.as_uri(), "name": file.name, "mimeType": "image/png"},
+            ]
         return [
             {"type": "image", "data": shot["image_b64"], "mimeType": "image/png"},
             {"type": "text", "text": note},
@@ -149,7 +156,7 @@ class Controller:
             try:
                 file.unlink()
             except OSError:
-                pass  # Open in a viewer. The next screenshot or switch tries again.
+                pass  # Open in a viewer. The next screenshot tries again.
 
     def _do_screenshot(self, args, epoch):
         return self._look(self._monitor(args), _choice(args, "as", ("image", "file"), "image"), epoch)
@@ -185,6 +192,7 @@ class Controller:
         for _ in range(max(1, round(seconds / 0.05))):
             self._check(epoch)
             self.sleep(0.05)
+            self._check(epoch)
             self._same(at)
 
     def _same(self, at):
@@ -223,8 +231,14 @@ class Controller:
         if clicks not in (1, 2, 3):
             raise Refused("clicks must be 1, 2 or 3.")
         self.show("control", self._monitor(args), "Clicking")
-        self._hands_off(self._glide(target, epoch), epoch, PAUSE)
-        self.driver.mouse_click(*target, button, int(clicks))
+        at = self._glide(target, epoch)
+        for i in range(int(clicks)):
+            self._hands_off(at, epoch, 0.05 if i else PAUSE)
+            self.driver.mouse_button(button, True)
+            try:
+                self.sleep(0.03)
+            finally:
+                self.driver.mouse_button(button, False)
         return [{"type": "text", "text": "Clicked."}]
 
     def _do_drag(self, args, epoch):
