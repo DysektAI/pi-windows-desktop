@@ -50,3 +50,7 @@ Run `npm ci --ignore-scripts` and `npm run verify`. On Windows the tests use the
 driver's read-only cursor command. The Python driver tests run on Windows with
 `python -B -m unittest discover -s tests -p "test_*.py"` after installing
 `requirements.txt`.
+
+Pi SDK 1.12.0 resolves vulnerable `minimatch` and `@isaacs/nonrecursive-glob-match`
+versions, so `package.json` overrides them for development. Drop both overrides
+once the SDK requires patched releases. They do not affect the installed package.
