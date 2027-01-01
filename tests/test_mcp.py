@@ -1,5 +1,6 @@
 import base64
 import ctypes
+from datetime import datetime
 import http.client
 import io
 import json
@@ -23,6 +24,7 @@ from controller import Controller, OFF, Refused, SCHEMAS, TOOLS  # noqa: E402
 from keys import ESC, INJECTED, KeyEvent, Keys  # noqa: E402
 from protocol import handle  # noqa: E402
 from web import make_server  # noqa: E402
+from tray import Tray  # noqa: E402
 
 PNG = base64.b64encode(b"picture").decode()
 
@@ -303,7 +305,9 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.desktop.log, [("keys", ["ctrl", "shift", "t"])])
 
     @patch.object(controller, "KEEP_FILES", 5)
-    def test_only_the_newest_pictures_stay(self):
+    @patch.object(controller, "datetime")
+    def test_only_the_newest_pictures_stay(self, clock):
+        clock.now.return_value = datetime(2027, 1, 1)  # Same clock tick for every screenshot.
         self.control.switch(True)
         for _ in range(8):
             item, link = self.run_tool("screenshot", **{"as": "file"})
@@ -611,7 +615,71 @@ class EscTests(unittest.TestCase):
         self.assertEqual(self.stops, 0)
 
 
+class TrayTests(unittest.TestCase):
+    def test_menu_routes_visibility_toggle_and_quit_to_tk(self):
+        events = Queue()
+        backend = Mock()
+        tray = Tray(events, backend)
+        menu_items = backend.Menu.call_args.args
+        self.assertEqual(len(menu_items), 3)
+        tray.ready.set()
+        tray.refresh(True, False, True)
+        self.assertEqual(tray.icon.title, "Agents on - Esc to stop")
+        self.assertEqual(backend.MenuItem.call_args_list[0].args[0](None), "Hide floating button")
+        backend.MenuItem.call_args_list[0].args[1]()
+        self.assertEqual(events.get_nowait(), ("visibility",))
+        tray.refresh(True, True, False)
+        self.assertEqual(backend.MenuItem.call_args_list[0].args[0](None), "Show floating button")
+        self.assertEqual(backend.MenuItem.call_args_list[1].args[0](None), "Turn Agents off")
+        backend.MenuItem.call_args_list[1].args[1]()
+        self.assertEqual(events.get_nowait(), ("hotkey",))
+        backend.MenuItem.call_args_list[2].args[1]()
+        self.assertEqual(events.get_nowait(), ("quit",))
+        tray.refresh(False, True, False)
+        self.assertEqual(tray.icon.title, "Agents off")
+        tray.close()
+        tray.icon.stop.assert_called_once()
+
+    def test_hidden_button_does_not_change_access_and_recovers_on_tray_failure(self):
+        button = app.Button.__new__(app.Button)
+        button.root, button.menu, button.controller = Mock(), Mock(), Mock()
+        button.hidden, button.tray_ready = False, False
+        button.toggle_visibility()
+        button.root.withdraw.assert_not_called()
+        button.set_tray_ready(True)
+        button.toggle_visibility()
+        self.assertTrue(button.hidden)
+        button.root.withdraw.assert_called_once()
+        button.set_tray_ready(False)
+        self.assertFalse(button.hidden)
+        button.root.deiconify.assert_called_once()
+        button.controller.switch.assert_not_called()
+
+
 class ConnectTests(unittest.TestCase):
+    def test_deliberate_quit_does_not_restart_on_any_client_request(self):
+        with tempfile.TemporaryDirectory() as folder, patch("connect.HOME", Path(folder)):
+            Path(folder, "quit.requested").touch()
+            with patch("connect.running") as running, patch("connect.subprocess.Popen") as start:
+                self.assertFalse(connect.ensure_app())
+                running.assert_not_called()
+                start.assert_not_called()
+            out = io.BytesIO()
+            request = b'{"id":1,"method":"ping"}\n'
+            with patch("sys.stdin", Mock(buffer=[request])), patch("sys.stdout", Mock(buffer=out)):
+                connect.main()
+            self.assertIn("user quit Agents", json.loads(out.getvalue())["error"]["message"])
+
+    def test_delayed_auto_start_cannot_clear_the_quit_marker(self):
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder, "quit.requested")
+            marker.touch()
+            done = subprocess.run([sys.executable, "-B", app.__file__, "--from-connector"],
+                capture_output=True, timeout=10, env={**os.environ, "AGENT_DESKTOP_HOME": folder})
+            self.assertEqual(done.returncode, 0)
+            self.assertTrue(marker.exists())
+            self.assertFalse(Path(folder, "server.json").exists())
+
     def test_clients_are_told_once_to_ask_for_the_tools_again(self):
         ask = ["initialize", "tools/list", "tools/list", "tools/call"]
         lines = [json.dumps({"jsonrpc": "2.0", "id": i, "method": m}).encode() + b"\n" for i, m in enumerate(ask)]

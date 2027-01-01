@@ -51,18 +51,26 @@ def running():
         return False
 
 
+def quit_requested():
+    return (HOME / "quit.requested").exists()
+
+
 def ensure_app(wait=15):
+    if quit_requested():
+        return False
     if running():
         return True
     python = Path(sys.executable).with_name("pythonw.exe")
     subprocess.Popen(
-        [str(python if python.exists() else sys.executable), str(APP)],
+        [str(python if python.exists() else sys.executable), str(APP), "--from-connector"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, cwd=str(APP.parent),
         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
     )
     end = time.monotonic() + wait
     while time.monotonic() < end:
         time.sleep(0.2)
+        if quit_requested():
+            return False
         if running():
             return True
     return False
@@ -81,7 +89,8 @@ def main():
         # Never resend after a failure: the click may already have happened.
         try:
             reply = send(line) if ensure_app() else None
-            problem = "The desktop app did not start. See app.log in .agent-desktop."
+            problem = ("The user quit Agents. Open the Agents app manually to restart it."
+                       if quit_requested() else "The desktop app did not start. See app.log in .agent-desktop.")
         except (OSError, http.client.HTTPException, RuntimeError) as error:
             reply, problem = None, f"Lost the desktop app ({type(error).__name__}). Take a new screenshot before you continue."
         if reply is None and id_ is not None:

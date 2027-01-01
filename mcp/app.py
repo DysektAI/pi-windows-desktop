@@ -28,6 +28,7 @@ from controller import Controller  # noqa: E402
 from keys import Keys  # noqa: E402
 from reader import read  # noqa: E402
 from web import make_server  # noqa: E402
+from tray import Tray  # noqa: E402
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -165,7 +166,7 @@ class Button:
 
     def __init__(self, root, controller, quit_app):
         self.root, self.controller, self.place = root, controller, HOME / "button.json"
-        self.stoppable = False
+        self.stoppable, self.hidden, self.tray_ready = False, False, False
         root.withdraw()  # Shown only once it can no longer take the focus from what you are doing.
         root.overrideredirect(True)
         root.attributes("-topmost", True)
@@ -174,9 +175,10 @@ class Button:
         self.label.bind("<ButtonPress-1>", self._press)
         self.label.bind("<B1-Motion>", self._drag)
         self.label.bind("<ButtonRelease-1>", self._release)
-        menu = tk.Menu(root, tearoff=False)
-        menu.add_command(label="Quit", command=quit_app)
-        self.label.bind("<Button-3>", lambda e: menu.tk_popup(e.x_root, e.y_root))
+        self.menu = tk.Menu(root, tearoff=False)
+        self.menu.add_command(label="Hide to tray", command=self.toggle_visibility, state="disabled")
+        self.menu.add_command(label="Quit", command=quit_app)
+        self.label.bind("<Button-3>", lambda e: self.menu.tk_popup(e.x_root, e.y_root))
         self.refresh()
         root.update_idletasks()
         root.geometry("+{}+{}".format(*self._start()))
@@ -208,6 +210,21 @@ class Button:
             self.place.write_text(json.dumps([self.root.winfo_x(), self.root.winfo_y()]), "utf-8")
         else:
             self.toggle()
+
+    def set_tray_ready(self, ready):
+        self.tray_ready = ready
+        self.menu.entryconfigure(0, state="normal" if ready else "disabled")
+        if not ready and self.hidden:
+            self.root.deiconify()
+            self.hidden = False
+
+    def toggle_visibility(self):
+        if self.hidden:
+            self.root.deiconify()
+            self.hidden = False
+        elif self.tray_ready:
+            self.root.withdraw()
+            self.hidden = True
 
     def toggle(self):
         self.controller.switch(not self.controller.on)
@@ -241,6 +258,10 @@ def main():
     lock = kernel32.CreateMutexW(None, False, "Local\\agent-desktop-" + str(HOME).lower().replace("\\", "/"))
     if not lock or ctypes.get_last_error() == 183:
         return
+    quit_marker = HOME / "quit.requested"
+    # A delayed auto-launch must never undo a deliberate Quit.
+    if "--from-connector" in sys.argv and quit_marker.exists():
+        return
     sys.stdout = sys.stderr = open(HOME / "app.log", "w", encoding="utf-8", buffering=1)  # There is no console.
 
     events = queue.Queue()
@@ -252,13 +273,34 @@ def main():
     root = tk.Tk()
     outline = Outline(root)
     state = HOME / "server.json"
+    tray = None
+    quitting = False
 
     def quit_app():
+        nonlocal quitting
         controller.switch(False)
+        button.refresh()
+        # Persist the user’s choice before removing the endpoint. A failed write
+        # leaves the existing app safely off instead of relaunching unexpectedly.
+        quit_marker.touch()
         state.unlink(missing_ok=True)
+        if tray is not None:
+            try:
+                tray.close()
+            except Exception:
+                traceback.print_exc()
+        quitting = True
         root.destroy()
 
     button = Button(root, controller, quit_app)
+    # If the tray cannot start, keep the original floating control available.
+    try:
+        import pystray
+        tray = Tray(events, pystray)
+        tray.start()
+    except Exception:
+        traceback.print_exc()
+        tray = None
 
     def stop():
         """Esc was pressed. Returns whether there was anything to stop."""
@@ -279,6 +321,15 @@ def main():
                     button.toggle()
                 elif kind == "off":
                     button.refresh()
+                elif kind == "tray_ready":
+                    button.set_tray_ready(True)
+                elif kind == "tray_failed":
+                    button.set_tray_ready(False)
+                elif kind == "visibility":
+                    button.toggle_visibility()
+                elif kind == "quit":
+                    quit_app()
+                    return
                 else:
                     outline.show(*event)
         except queue.Empty:
@@ -290,17 +341,22 @@ def main():
         if stoppable != button.stoppable:
             button.stoppable = stoppable
             button.refresh()
+        if tray is not None:
+            tray.refresh(controller.on, button.hidden, stoppable)
         outline.follow()
 
     faults = set()
 
     def pump():
-        guarded(step, stop, lambda: root.after(15 if outline.halo else 40, pump), faults)
+        guarded(step, stop, lambda: root.after(15 if outline.halo else 40, pump) if not quitting else None, faults)
 
     # Written last and in one step, so a client never reads half of it.
     draft = HOME / "server.json.new"
     draft.write_text(json.dumps({"port": server.server_address[1], "token": token, "pid": os.getpid()}), "utf-8")
     draft.replace(state)
+    # Only an explicit launch clears a deliberate Quit.
+    if "--from-connector" not in sys.argv:
+        quit_marker.unlink(missing_ok=True)
     pump()
     root.mainloop()
 

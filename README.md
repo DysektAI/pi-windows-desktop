@@ -69,7 +69,11 @@ Install the requirements, then add this command to a client. It opens the app wh
 python C:\path\to\pi-windows-desktop\mcp\connect.py
 ```
 
-Drag the button to move it. Right-click it to quit. Settings, the log and saved
+Drag the button to move it, or right-click it to hide it to the Windows system tray. The tray
+icon shows whether Agents is on or off; click it to show/hide the button, or right-click it
+for On/Off, Show/Hide and Quit. Hiding never changes access. Quit switches access off and
+keeps the app closed even when clients poll. To reopen it explicitly, double-click
+`mcp/open-agents.cmd` (starts off), or run `pythonw mcp/app.py`. Settings, the log and saved
 screenshots are in `%USERPROFILE%\.agent-desktop`. Clients that only show text can ask for `as=file` and
 open the picture from `screens` there. The newest 50 stay on disk so chats can show them. Delete them
 whenever you like.
