@@ -15,7 +15,7 @@ def status_image(on):
 
 
 class Tray:
-    def __init__(self, events, backend):
+    def __init__(self, events, backend, request_switch):
         self.events = events
         self.state = (False, False, False)  # access on, floating button hidden, Esc watching
         self.rendered = None
@@ -27,8 +27,8 @@ class Tray:
             menu=backend.Menu(
                 item(lambda _: "Show floating button" if self.state[1] else "Hide floating button",
                      lambda *_: self.events.put(("visibility",)), default=True),
-                item(lambda _: "Turn Agents off" if self.state[0] else "Turn Agents on",
-                     lambda *_: self.events.put(("hotkey",))),
+                item("Turn Agents on", lambda *_: request_switch(True), visible=lambda _: not self.state[0]),
+                item("Turn Agents off", lambda *_: request_switch(False), visible=lambda _: self.state[0]),
                 item("Quit Agents", lambda *_: self.events.put(("quit",))),
             ),
         )

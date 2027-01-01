@@ -65,7 +65,8 @@ class Keys(threading.Thread):
         if on and not self._hook:
             self._hook = user32.SetWindowsHookExW(13, self._proc, kernel32.GetModuleHandleW(None), 0)
             if not self._hook:
-                print(f"Esc cannot be watched (error {ctypes.get_last_error()}).", file=sys.stderr, flush=True)
+                print(f"Esc cannot be watched (error {ctypes.get_last_error()}); desktop access stopped.", file=sys.stderr, flush=True)
+                self.stop()
         elif not on and self._hook:
             user32.UnhookWindowsHookEx(self._hook)
             self._hook = None

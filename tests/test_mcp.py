@@ -130,6 +130,37 @@ class ControllerTests(unittest.TestCase):
                 self.refused(OFF, name, **{k: good[k] for k in schema["required"]})
         self.assertEqual((self.desktop.log, self.desktop.path, self.shown), ([], [], []))
 
+    def test_queued_switch_cannot_undo_stop(self):
+        self.control.switch(True)
+        delayed_off = self.control.switch_request(False)
+        self.assertTrue(self.control.stop())
+        self.assertFalse(self.control.apply_switch_request(*delayed_off))
+        self.assertFalse(self.control.on)
+        delayed_on = self.control.switch_request(True)
+        self.control.stop()
+        self.assertFalse(self.control.apply_switch_request(*delayed_on))
+        self.assertTrue(self.control.apply_switch_request(*self.control.switch_request(True)))
+        self.assertTrue(self.control.on)
+
+    def test_overlong_path_is_refused_before_any_motion(self):
+        self.on()
+        points = [[0, 0], [1599, 899]] * 100
+        self.refused("duration limit", "path", points=points, smooth=False, seconds=20, hold=True)
+        self.assertEqual(self.desktop.log, [])
+        self.assertEqual(self.desktop.path, [])
+
+    def test_shifted_key_keeps_modifier_after_cached_lookup(self):
+        self.on()
+        with patch.object(ctypes.windll.user32, "VkKeyScanW", return_value=0x1BF):
+            self.run_tool("press_keys", keys="?")
+            self.run_tool("press_keys", keys="?")
+        self.assertEqual(self.desktop.log, [("keys", ["shift", "?"]), ("keys", ["shift", "?"])])
+
+    def test_independent_text_is_not_suppressed_by_substring_match(self):
+        area = {"left": 0, "top": 0, "width": 100, "height": 100}
+        lines = controller._lines([row("text", "$10", (0,0,20,10)), row("text", "$1", (25,0,45,10))], area)
+        self.assertEqual(lines, ["10,5 text $10", "35,5 text $1"])
+
     def test_click_lands_where_the_picture_shows_it(self):
         self.on()
         self.run_tool("click", x=800, y=450)
@@ -608,6 +639,13 @@ class EscTests(unittest.TestCase):
         self.assertFalse(self.press())  # The next one is an ordinary Esc again.
         self.assertEqual(self.stops, 1)
 
+    def test_failed_esc_hook_stops_access(self):
+        with patch("keys.user32") as user32, patch("keys.kernel32") as kernel32, patch("sys.stderr", io.StringIO()):
+            user32.SetWindowsHookExW.return_value = None
+            self.keys._set(True)
+        self.assertFalse(self.on)
+        self.assertEqual(self.stops, 1)
+
     def test_other_keys_and_the_agents_own_esc_pass(self):
         self.assertFalse(self.press(flags=INJECTED))
         self.assertFalse(self.press(code=0x41))
@@ -619,9 +657,9 @@ class TrayTests(unittest.TestCase):
     def test_menu_routes_visibility_toggle_and_quit_to_tk(self):
         events = Queue()
         backend = Mock()
-        tray = Tray(events, backend)
+        tray = Tray(events, backend, lambda desired: events.put(("switch", desired)))
         menu_items = backend.Menu.call_args.args
-        self.assertEqual(len(menu_items), 3)
+        self.assertEqual(len(menu_items), 4)
         tray.ready.set()
         tray.refresh(True, False, True)
         self.assertEqual(tray.icon.title, "Agents on - Esc to stop")
@@ -630,10 +668,12 @@ class TrayTests(unittest.TestCase):
         self.assertEqual(events.get_nowait(), ("visibility",))
         tray.refresh(True, True, False)
         self.assertEqual(backend.MenuItem.call_args_list[0].args[0](None), "Show floating button")
-        self.assertEqual(backend.MenuItem.call_args_list[1].args[0](None), "Turn Agents off")
-        backend.MenuItem.call_args_list[1].args[1]()
-        self.assertEqual(events.get_nowait(), ("hotkey",))
+        self.assertEqual(backend.MenuItem.call_args_list[2].args[0], "Turn Agents off")
+        self.assertTrue(backend.MenuItem.call_args_list[2].kwargs["visible"](None))
+        self.assertFalse(backend.MenuItem.call_args_list[1].kwargs["visible"](None))
         backend.MenuItem.call_args_list[2].args[1]()
+        self.assertEqual(events.get_nowait(), ("switch", False))
+        backend.MenuItem.call_args_list[3].args[1]()
         self.assertEqual(events.get_nowait(), ("quit",))
         tray.refresh(False, True, False)
         self.assertEqual(tray.icon.title, "Agents off")
@@ -707,6 +747,15 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(self.ask("tools/list")["result"]["tools"], TOOLS)
         self.assertIsNone(handle(self.control, {"jsonrpc": "2.0", "method": "notifications/initialized"}))
         self.assertEqual(self.ask("nope")["error"]["code"], -32601)
+
+    def test_invalid_empty_params_or_arguments_do_not_dispatch(self):
+        self.control.switch(True)
+        for bad in ([], False, 0, "", None):
+            response = handle(self.control, {"id": 1, "method": "ping", "params": bad})
+            self.assertEqual(response["error"]["code"], -32602)
+            response = self.ask("tools/call", name="screenshot", arguments=bad)
+            self.assertEqual(response["error"]["code"], -32602)
+        self.assertEqual(self.control._client_views, {})
 
     def test_no_tool_can_turn_access_on(self):
         for name in ("switch", "on", "_look", "run", "enable"):

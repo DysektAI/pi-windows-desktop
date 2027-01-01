@@ -26,7 +26,7 @@ def handle(controller, message, client_id=None):
         return _error(None, -32600, "Not a request.")
     if "id" not in message:
         return None  # A notification.
-    id_, method, params = message["id"], message["method"], message.get("params") or {}
+    id_, method, params = message["id"], message["method"], message.get("params", {})
     if not isinstance(params, dict):
         return _error(id_, -32602, "params must be an object.")
     if method == "initialize":
@@ -42,7 +42,7 @@ def handle(controller, message, client_id=None):
     elif method == "tools/list":
         result = {"tools": TOOLS}
     elif method == "tools/call":
-        args = params.get("arguments") or {}
+        args = params.get("arguments", {})
         if not isinstance(args, dict):
             return _error(id_, -32602, "arguments must be an object.")
         try:

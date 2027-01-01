@@ -63,20 +63,22 @@ def _choice(args, name, choices, default):
 
 def _lines(rows, area):
     """One line per control that can be seen on the monitor, with its middle as x,y from the monitor's corner."""
-    lines, last = [], ""
+    lines, last = [], None
     for row in rows:
         left, top, right, bottom = row["box"]
         x, y = (left + right) // 2 - area["left"], (top + bottom) // 2 - area["top"]
         name, value = " ".join(row["name"].split())[:100], row["value"]
         if not (name or value or row["secret"]) or not (0 <= x < area["width"] and 0 <= y < area["height"]):
             continue
-        if row["kind"] == "text" and name in last:
-            continue  # The caption inside the button or tab before it.
+        if row["kind"] == "text" and last and last["kind"] != "text":
+            pl, pt, pr, pb = last["box"]
+            if name and name in " ".join(last["name"].split())[:100] and pl <= left <= right <= pr and pt <= top <= bottom <= pb:
+                continue  # Only a duplicate caption inside the preceding control.
         value = value if len(value) <= MAX_VALUE else value[:MAX_VALUE] + "…"
         states = [s for s in ("checked", "selected") if row[s]] + ["password"] * row["secret"] + ["disabled"] * (not row["enabled"])
         lines.append(f"{x},{y} {row['kind']}" + f" {name}" * bool(name) + f" = {json.dumps(value, ensure_ascii=False)}" * bool(value)
                      + f" ({', '.join(states)})" * bool(states))
-        last = name
+        last = row
     return lines
 
 
@@ -120,6 +122,8 @@ class Controller:
         self.read = read  # Gives the controls of windows. See reader.py.
         self._on = threading.Event()
         self._busy = threading.Lock()
+        self._switch_lock = threading.Lock()
+        self._key_translations = {}
         self._client_views = {}  # (switch epoch, connector ID) -> monitor geometry
         self._views = {}  # Geometry of the current serialized call only.
         self._taken = {}  # The same for pictures of the running call, which the agent has not seen yet.
@@ -134,6 +138,10 @@ class Controller:
         return self._on.is_set()
 
     def switch(self, on):
+        with self._switch_lock:
+            self._switch_locked(on)
+
+    def _switch_locked(self, on):
         self._epoch += 1
         # Replace, rather than mutate, to isolate a call already running.
         self._client_views = {}
@@ -141,6 +149,25 @@ class Controller:
             self._on.set()
         else:
             self._on.clear()
+
+    def switch_request(self, on=None):
+        """Capture intent and epoch together before queuing a user switch action."""
+        with self._switch_lock:
+            return self._epoch, not self.on if on is None else on
+
+    def apply_switch_request(self, epoch, on):
+        with self._switch_lock:
+            if epoch != self._epoch:
+                return False
+            if self.on != on:
+                self._switch_locked(on)
+            return True
+
+    def stop(self):
+        with self._switch_lock:
+            was_on = self.on
+            self._switch_locked(False)
+            return was_on
 
     def _check(self, epoch):
         if not self.on or epoch != self._epoch:
@@ -400,6 +427,8 @@ class Controller:
         seconds = _number(args, "seconds", min(MAX_PATH, max(0.3, length / SPEED)))
         if not 0 < seconds <= MAX_PATH:
             raise Refused(f"seconds must be more than 0 and at most {MAX_PATH}.")
+        if length / TOP_SPEED > MAX_PATH:
+            raise Refused("This path cannot fit the duration limit. Split it into shorter paths.")
         self.show("control", self._monitor(args), "Dragging" if hold else "Moving")
         at = self._glide(route[0], epoch)
         if hold:
@@ -483,13 +512,16 @@ class Controller:
         return [{"type": "text", "text": "Pressed."}]
 
     def _key(self, key):
+        if key in self._key_translations:
+            return self._key_translations[key]
         if key in self.driver.VK_MAP or (len(key) == 1 and key.isascii() and key.isalnum()):
             return [key]
         code = ctypes.windll.user32.VkKeyScanW(ctypes.c_wchar(key)) & 0xFFFF if len(key) == 1 else 0xFFFF
         if code == 0xFFFF or code >> 8 not in (0, 1):
             raise Refused(f'There is no key named "{key}".')
         self.driver.VK_MAP[key] = code & 0xFF
-        return ["shift", key] if code >> 8 else [key]
+        self._key_translations[key] = ["shift", key] if code >> 8 else [key]
+        return self._key_translations[key]
 
     def _do_focus_window(self, args, epoch):
         target = _text(args, "window")

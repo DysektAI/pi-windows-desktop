@@ -227,7 +227,7 @@ class Button:
             self.hidden = True
 
     def toggle(self):
-        self.controller.switch(not self.controller.on)
+        self.controller.apply_switch_request(*self.controller.switch_request())
         self.refresh()
 
     def refresh(self):
@@ -296,7 +296,7 @@ def main():
     # If the tray cannot start, keep the original floating control available.
     try:
         import pystray
-        tray = Tray(events, pystray)
+        tray = Tray(events, pystray, lambda desired: events.put(("switch", *controller.switch_request(desired))))
         tray.start()
     except Exception:
         traceback.print_exc()
@@ -304,21 +304,21 @@ def main():
 
     def stop():
         """Esc was pressed. Returns whether there was anything to stop."""
-        if not controller.on:
+        if not controller.stop():
             return False
-        controller.switch(False)
         events.put(("off",))
         return True
 
-    keys = Keys(stop, lambda: events.put(("hotkey",)))
+    keys = Keys(stop, lambda: events.put(("switch", *controller.switch_request())))
     keys.start()
 
     def step():
         try:
             while True:
                 kind, *event = events.get_nowait()
-                if kind == "hotkey":
-                    button.toggle()
+                if kind == "switch":
+                    controller.apply_switch_request(*event)
+                    button.refresh()
                 elif kind == "off":
                     button.refresh()
                 elif kind == "tray_ready":
