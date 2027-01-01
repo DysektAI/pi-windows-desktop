@@ -2,6 +2,7 @@ import base64
 import ctypes
 from datetime import datetime
 import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import math
@@ -808,6 +809,96 @@ class ConnectTests(unittest.TestCase):
             connect.main()
         got = [json.loads(line) for line in out.getvalue().splitlines()]
         self.assertEqual([m.get("id", m.get("method")) for m in got], [0, 1, "notifications/tools/list_changed", 2, 3])
+
+
+class GreetingTests(unittest.TestCase):
+    """The connector talks only to the app that wrote server.json."""
+
+    PING = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        home = patch("connect.HOME", Path(folder.name))
+        home.start()
+        self.addCleanup(home.stop)
+
+    def serve(self, server):
+        Path(connect.HOME, "server.json").write_text(json.dumps({"port": server.server_address[1], "token": "secret"}), "utf-8")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+    def stranger(self, answer):
+        """Another program on the port. Collects everything it is sent, and says yes to every message."""
+        got = []
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                got.append((self.command, str(self.headers), b""))
+                status, body, close = answer(self.headers.get("X-Desktop-Nonce", ""))
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.close_connection = close
+
+            def do_POST(self):
+                got.append((self.command, str(self.headers), self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        self.serve(server)
+        return got
+
+    def test_the_real_app_is_reached(self):
+        self.serve(make_server(Controller(FakeDesktop(), "unused"), "secret"))
+        self.assertEqual(json.loads(connect.send(self.PING, timeout=5))["result"], {})
+        self.assertTrue(connect.running())
+
+    def test_a_stranger_gets_neither_the_message_nor_the_token(self):
+        for name, answer in (("guess", lambda nonce: (200, b"0" * 64, False)), ("echo", lambda nonce: (200, nonce.encode(), False)),
+                             ("other token", lambda nonce: (200, connect.proof("other", nonce).encode(), False)),
+                             ("empty", lambda nonce: (200, b"", False)), ("refusal", lambda nonce: (403, b"", False))):
+            with self.subTest(name):
+                got = self.stranger(answer)
+                with self.assertRaises(OSError):
+                    connect.send(self.PING, timeout=5)
+                self.assertFalse(connect.running())
+                self.assertEqual({command for command, _, _ in got}, {"GET"})
+                self.assertNotIn("secret", "".join(headers for _, headers, _ in got))
+
+    def test_the_message_never_goes_over_a_second_connection(self):
+        # The app answers and goes away. Whoever has the port next has proved nothing.
+        got = self.stranger(lambda nonce: (200, connect.proof("secret", nonce).encode(), True))
+        greet = connect.greet
+        with patch("connect.greet", lambda link, token: (greet(link, token), link.close())), self.assertRaises(http.client.NotConnected):
+            connect.send(self.PING, timeout=5)
+        self.assertEqual([command for command, _, _ in got], ["GET"])
+
+    def test_the_app_answers_only_a_proper_greeting(self):
+        server = make_server(Controller(FakeDesktop(), "unused"), "secret")
+        self.serve(server)
+        nonce = "a" * 64
+        for path, headers, status in (("/hello", {"X-Desktop-Nonce": nonce}, 200), ("/hello", {}, 405), ("/hello", {"X-Desktop-Nonce": "short"}, 405),
+                                      ("/hello", {"X-Desktop-Nonce": nonce, "Origin": "http://127.0.0.1"}, 405), ("/mcp", {"X-Desktop-Nonce": nonce}, 405)):
+            with self.subTest(path=path, headers=headers):
+                link = http.client.HTTPConnection(*server.server_address, timeout=5)
+                link.request("GET", path, headers=headers)
+                reply = link.getresponse()
+                body = reply.read()
+                self.assertEqual((reply.status, body), (status, connect.proof("secret", nonce).encode() if status == 200 else b""))
+                self.assertNotIn(b"secret", body)
+                link.close()
 
 
 class ProtocolTests(unittest.TestCase):

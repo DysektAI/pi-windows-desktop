@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
 
+from connect import proof
 from protocol import handle
 
 MAX_BODY = 1_000_000
@@ -18,18 +19,23 @@ def make_server(controller, token, port=0):
         def log_message(self, *args):
             pass
 
-        def _reply(self, status, body=b""):
+        def _reply(self, status, body=b"", keep=False):
             self.send_response(status)
             if body:
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", "text/plain" if keep else "application/json")
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Connection", "close")
+            if not keep:
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
-            self.close_connection = True
+            self.close_connection = not keep
 
         def do_GET(self):
-            self._reply(405)
+            # The connector asks this before it sends anything, and goes on over the same connection.
+            nonce = self.headers.get("X-Desktop-Nonce", "")
+            if self.path != "/hello" or self.headers.get("Origin") or not re.fullmatch(r"[0-9a-f]{64}", nonce):
+                return self._reply(405)
+            self._reply(200, proof(token, nonce).encode(), keep=True)
 
         def do_POST(self):
             given = self.headers.get("Authorization", "").encode("utf-8", "replace")
