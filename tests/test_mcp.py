@@ -20,7 +20,7 @@ import app  # noqa: E402
 import connect  # noqa: E402
 import controller  # noqa: E402
 import reader  # noqa: E402
-from controller import Controller, OFF, Refused, SCHEMAS, TOOLS  # noqa: E402
+from controller import Controller, OFF, OWN, Refused, SCHEMAS, TOOLS  # noqa: E402
 from keys import ESC, INJECTED, KeyEvent, Keys  # noqa: E402
 from protocol import handle  # noqa: E402
 from web import make_server  # noqa: E402
@@ -141,6 +141,28 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(self.control.apply_switch_request(*delayed_on))
         self.assertTrue(self.control.apply_switch_request(*self.control.switch_request(True)))
         self.assertTrue(self.control.on)
+
+    def test_agents_cannot_press_the_apps_own_controls(self):
+        self.on()
+        self.control.own = lambda x, y: (x, y) == self.desktop.at
+        for tool, args in (("click", {"x": 5, "y": 5}), ("drag", {"x": 5, "y": 5, "to_x": 50, "to_y": 50}),
+                           ("path", {"points": [[5, 5], [6, 5]], "seconds": 20, "hold": True})):
+            with self.subTest(tool):
+                self.refused(OWN, tool, **args)
+        self.assertEqual(self.desktop.log, [])
+        self.control.own = lambda x, y: False
+        self.run_tool("click", x=5, y=5)
+        self.assertEqual([entry[0] for entry in self.desktop.log], ["down", "up"])
+
+    def test_agents_cannot_press_the_switch_hotkey(self):
+        self.on()
+        self.desktop.VK_MAP.update(dict.fromkeys(("control", "lctrl", "alt", "ralt", "end"), 1))
+        for keys in ("ctrl+alt+end", "End+RAlt+LCtrl", "control+alt+shift+end"):
+            with self.subTest(keys):
+                self.refused(OWN, "press_keys", keys=keys)
+        self.assertEqual(self.desktop.log, [])
+        self.run_tool("press_keys", keys="ctrl+end")
+        self.assertEqual(self.desktop.log, [("keys", ["ctrl", "end"])])
 
     def test_overlong_path_is_refused_before_any_motion(self):
         self.on()
@@ -612,6 +634,62 @@ class AppTests(unittest.TestCase):
             )
             self.assertNotEqual(done.returncode, 0)
             self.assertIn("mss is missing", (home / "app.log").read_text("utf-8") if home.exists() else "no log")
+
+
+class ButtonTests(unittest.TestCase):
+    def setUp(self):
+        self.control = Controller(FakeDesktop(), "unused")
+        self.button = app.Button.__new__(app.Button)
+        self.button.root, self.button.label, self.button.place = Mock(), Mock(), Mock()
+        self.button.root.winfo_x.return_value = self.button.root.winfo_y.return_value = 0
+        self.button.controller, self.button.stoppable, self.button.request = self.control, False, None
+        self.at = Mock(x_root=5, y_root=5)
+
+    def test_a_click_flips_the_switch(self):
+        for on in (True, False):
+            self.button._press(self.at)
+            self.button._release(self.at)
+            self.assertEqual(self.control.on, on)
+
+    def test_letting_go_after_esc_keeps_access_off(self):
+        self.control.switch(True)
+        self.button._press(self.at)
+        self.assertTrue(self.control.stop())
+        self.button._release(self.at)
+        self.assertFalse(self.control.on)
+
+    def test_letting_go_without_a_press_on_the_button_changes_nothing(self):
+        self.button.moved = False
+        self.button._release(self.at)
+        self.assertFalse(self.control.on)
+
+    def test_dragging_moves_the_button_only(self):
+        self.button._press(self.at)
+        self.button._drag(Mock(x_root=50, y_root=50))
+        self.button._release(self.at)
+        self.assertFalse(self.control.on)
+        self.button.place.write_text.assert_called_once()
+
+
+class OwnWindowTests(unittest.TestCase):
+    def test_the_button_counts_and_the_click_through_ring_does_not(self):
+        root = app.tk.Tk()
+        self.addCleanup(root.destroy)
+        root.overrideredirect(True)
+        root.attributes("-topmost", True)
+        screen = app.monitors()[0]
+        x, y = screen["left"] + 200, screen["top"] + 200
+        root.geometry(f"60x60+{x}+{y}")
+        app.style(root, click_through=False)
+        root.update()
+        self.assertTrue(app.own_window_at(x + 30, y + 30))
+        root.withdraw()
+        ring = app.Outline(root)._window("red", x, y, 60, 60)
+        app.style(ring, click_through=True)
+        ring.deiconify()
+        root.update()
+        self.assertTrue(ring.winfo_viewable())
+        self.assertFalse(app.own_window_at(x + 30, y + 30))
 
 
 class EscTests(unittest.TestCase):

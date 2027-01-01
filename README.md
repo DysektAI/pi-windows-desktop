@@ -42,7 +42,7 @@ When updating the app, restart any connected clients to use the updated connecto
 
 - **One switch.** The Agents button on your screen, or Ctrl+Alt+End, turns access on or off. Off
   means agents can neither look nor control. On means both, and the server never asks again.
-  It always starts off, and no tool can turn it on. A client may still have its own prompts.
+  It always starts off, and no tool can turn it on: agents cannot click the button or its menus, or press that key combination. A client may still have its own prompts.
 - **You can follow it.** The pointer glides to its target and rests there before a click, with a ring
   around it. A light blue outline means an agent is looking, a darker one that it is controlling. It
   stays while the agent thinks and goes away when the agent says it is done, or after 20 seconds

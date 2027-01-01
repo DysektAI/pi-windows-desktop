@@ -33,6 +33,9 @@ OFF = (
     "Desktop access is off. Ask the user to turn it on with the Agents button on their screen or "
     "Ctrl+Alt+End, then try again. Do not look for another way to see or control the desktop."
 )
+OWN = "That is a control of the Agents app itself, which only the user may use. Work on something else or ask the user."
+# Ctrl+Alt+End, by every name the driver has for those keys.
+SWITCH_KEYS = ({"ctrl", "control", "lctrl", "rctrl"}, {"alt", "lalt", "ralt"}, {"end"})
 SHOW = "If your reply can include images, include this one, so the user sees what you saw."
 
 
@@ -117,9 +120,10 @@ class Controller:
     agent is thinking about what is next, and end means it finished the task.
     """
 
-    def __init__(self, driver, folder, show=lambda *a: None, sleep=time.sleep, clock=time.monotonic, read=None):
+    def __init__(self, driver, folder, show=lambda *a: None, sleep=time.sleep, clock=time.monotonic, read=None, own=lambda x, y: False):
         self.driver, self.folder, self.show, self.sleep, self.clock = driver, Path(folder), show, sleep, clock
         self.read = read  # Gives the controls of windows. See reader.py.
+        self.own = own  # Whether a window of this app, such as the switch, is at that position.
         self._on = threading.Event()
         self._busy = threading.Lock()
         self._switch_lock = threading.Lock()
@@ -400,6 +404,9 @@ class Controller:
         return at
 
     def _press(self, button):
+        # Otherwise letting go of the switch after Esc would turn access on again.
+        if self.own(*self.driver.get_cursor_position()):
+            raise Refused(OWN)
         self.show("press", None, "")
         self.driver.mouse_button(button, True)
 
@@ -505,6 +512,8 @@ class Controller:
         keys = ["+"] if combo == "+" else [k.strip() for k in combo.removesuffix("++").split("+")]
         if combo.endswith("++"):
             keys.append("+")
+        if all(names & set(keys) for names in SWITCH_KEYS):
+            raise Refused(OWN)
         codes = [self._key(k) for k in keys]
         self.show("control", None, "Pressing " + "+".join(keys))
         self._wait(PAUSE, epoch)

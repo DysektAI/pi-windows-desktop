@@ -38,6 +38,9 @@ user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
 user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
 user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
 kernel32.CreateMutexW.restype = wintypes.HANDLE
 
@@ -59,6 +62,13 @@ def style(window, click_through):
         extra |= 0x80000 | 0x20  # LAYERED, TRANSPARENT
         user32.SetWindowDisplayAffinity(hwnd, 0x11)  # EXCLUDEFROMCAPTURE
     user32.SetWindowLongPtrW(hwnd, -20, user32.GetWindowLongPtrW(hwnd, -20) | extra)
+
+
+def own_window_at(x, y):
+    """Whether the button or a menu of this app is there. Clicks pass through the outline, so that does not count."""
+    owner = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(user32.WindowFromPoint(wintypes.POINT(x, y)), ctypes.byref(owner))
+    return owner.value == os.getpid()
 
 
 def monitors():
@@ -167,6 +177,7 @@ class Button:
     def __init__(self, root, controller, quit_app):
         self.root, self.controller, self.place = root, controller, HOME / "button.json"
         self.stoppable, self.hidden, self.tray_ready = False, False, False
+        self.request = None  # What letting go of the mouse will ask for. Set only by a press on the button.
         root.withdraw()  # Shown only once it can no longer take the focus from what you are doing.
         root.overrideredirect(True)
         root.attributes("-topmost", True)
@@ -197,6 +208,8 @@ class Button:
         return main["left"] + main["width"] - self.root.winfo_reqwidth() - 24, main["top"] + main["height"] - 110
 
     def _press(self, event):
+        # Taken now, so an Esc before the mouse is let go wins.
+        self.request = self.controller.switch_request()
         self.grip, self.moved = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y()), False
         self.origin = event.x_root, event.y_root
 
@@ -206,10 +219,14 @@ class Button:
             self.root.geometry(f"+{event.x_root - self.grip[0]}+{event.y_root - self.grip[1]}")
 
     def _release(self, event):
+        request, self.request = self.request, None
+        if request is None:
+            return  # Pressed somewhere else.
         if self.moved:
             self.place.write_text(json.dumps([self.root.winfo_x(), self.root.winfo_y()]), "utf-8")
         else:
-            self.toggle()
+            self.controller.apply_switch_request(*request)
+            self.refresh()
 
     def set_tray_ready(self, ready):
         self.tray_ready = ready
@@ -225,10 +242,6 @@ class Button:
         elif self.tray_ready:
             self.root.withdraw()
             self.hidden = True
-
-    def toggle(self):
-        self.controller.apply_switch_request(*self.controller.switch_request())
-        self.refresh()
 
     def refresh(self):
         on = self.controller.on
@@ -265,7 +278,7 @@ def main():
     sys.stdout = sys.stderr = open(HOME / "app.log", "w", encoding="utf-8", buffering=1)  # There is no console.
 
     events = queue.Queue()
-    controller = Controller(driver, HOME / "screens", lambda *event: events.put(("show", *event)), read=read)
+    controller = Controller(driver, HOME / "screens", lambda *event: events.put(("show", *event)), read=read, own=own_window_at)
     token = secrets.token_urlsafe(32)
     server = make_server(controller, token)
     threading.Thread(target=server.serve_forever, daemon=True).start()
