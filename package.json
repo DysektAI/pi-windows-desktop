@@ -42,6 +42,8 @@
   "files": [
     "extensions/windows-desktop/index.ts",
     "extensions/windows-desktop/driver.py",
+    "mcp/*.py",
+    "mcp/open-agents.cmd",
     "requirements.txt",
     "LICENSE",
     "README.md"

@@ -35,6 +35,14 @@ class WindowsDesktopDriverTests(unittest.TestCase):
                     driver.capture_screenshot(index)
         self.assertEqual([call.args[0] for call in capture.grab.call_args_list], [primary, secondary])
 
+    def test_focus_restores_only_minimized_windows(self):
+        for minimized in (False, True):
+            with self.subTest(minimized=minimized), patch.object(driver, "user32") as user32:
+                user32.IsIconic.return_value = minimized
+                self.assertTrue(driver.focus_window(42)[0])
+                self.assertEqual(user32.ShowWindow.called, minimized)
+                user32.SetForegroundWindow.assert_called_once_with(42)
+
     def test_screenshot_uses_raw_pixels_without_image_math(self):
         monitor = {"left": 0, "top": 0, "width": 4, "height": 2}
         capture = MagicMock()
@@ -59,6 +67,28 @@ class WindowsDesktopDriverTests(unittest.TestCase):
                 with Image.open(io.BytesIO(base64.b64decode(result["image_b64"]))) as image:
                     self.assertEqual((image.format, image.mode, image.size), ("PNG", "RGB", expected))
                     self.assertEqual(image.getpixel((0, 0)), (10, 20, 30))
+
+    def test_an_area_is_cut_to_the_monitor(self):
+        monitor = {"left": -1000, "top": 0, "width": 1000, "height": 800}
+        crop = lambda *area: driver._crop(monitor, area)  # noqa: E731
+        self.assertEqual(crop(-300, -50, 200, 400), {"left": -300, "top": 0, "width": 300, "height": 400})
+        for area in ((10, 0, 500, 500), (-50, 0, 0, 500), (-1000, 0, 0, 780)):  # Elsewhere, a sliver, nearly all.
+            with self.subTest(area=area):
+                self.assertIs(crop(*area), monitor)
+
+    def test_a_cropped_screenshot_says_so(self):
+        monitor = {"left": 0, "top": 0, "width": 1000, "height": 800}
+        capture = MagicMock()
+        capture.monitors = [monitor, monitor]
+        capture.grab.side_effect = lambda box: SimpleNamespace(
+            size=(box["width"], box["height"]), bgra=bytes(box["width"] * box["height"] * 4))
+        with patch.object(driver.mss, "mss") as manager, patch.object(driver, "get_cursor_position", return_value=(0, 0)):
+            manager.return_value.__enter__.return_value = capture
+            part = driver.capture_screenshot(0, None, (100, 50, 400, 250))
+            whole = driver.capture_screenshot(0, None, (0, 0, 1000, 800))
+        self.assertEqual((part["cropped"], part["width"], part["height"]), (True, 300, 200))
+        self.assertEqual(part["display_bounds"], {"left": 100, "top": 50, "width": 300, "height": 200})
+        self.assertEqual((whole["cropped"], whole["width"]), (False, 1000))
 
     def test_typing_uses_utf16_unicode_input_events(self):
         sent = []
