@@ -21,7 +21,7 @@ def _error(id_, code, message):
     return {"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": message}}
 
 
-def handle(controller, message):
+def handle(controller, message, client_id=None):
     if not isinstance(message, dict) or not isinstance(message.get("method"), str):
         return _error(None, -32600, "Not a request.")
     if "id" not in message:
@@ -46,7 +46,7 @@ def handle(controller, message):
         if not isinstance(args, dict):
             return _error(id_, -32602, "arguments must be an object.")
         try:
-            result = {"content": controller.run(params.get("name"), args)}
+            result = {"content": controller.run(params.get("name"), args, client_id)}
         except Refused as reason:
             result = {"content": [{"type": "text", "text": str(reason)}], "isError": True}
         except Exception as fault:  # Report it to the agent; the app keeps running.

@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+from queue import Queue, Empty
 import subprocess
 import sys
 import tempfile
@@ -648,6 +649,100 @@ class ProtocolTests(unittest.TestCase):
         result = self.ask("tools/call", name="screenshot", arguments={})["result"]
         self.assertTrue(result["isError"])
         self.assertIn("Agents button", result["content"][0]["text"])
+
+    def test_two_connectors_keep_their_own_coordinates_and_off_clears_both(self):
+        server = make_server(self.control, "secret")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        a, b = "a" * 32, "b" * 32
+
+        def call(client, name, **args):
+            link = http.client.HTTPConnection(*server.server_address, timeout=5)
+            try:
+                headers = {"Authorization": "Bearer secret"}
+                if client:
+                    headers["X-Desktop-Client"] = client
+                link.request("POST", "/mcp", json.dumps({"jsonrpc": "2.0", "id": 1,
+                    "method": "tools/call", "params": {"name": name, "arguments": args}}), headers)
+                reply = link.getresponse()
+                self.assertEqual(reply.status, 200)
+                return json.loads(reply.read())
+            finally:
+                link.close()
+
+        self.control.switch(True)
+        self.assertIn("error", call(None, "screenshot"))
+        self.assertIn("error", call("invalid", "screenshot"))
+        self.assertFalse(call(a, "screenshot")["result"].get("isError"))
+        self.assertTrue(call(b, "click", x=100, y=100)["result"]["isError"])
+        self.assertFalse(call(b, "screenshot", area="window")["result"].get("isError"))
+        self.assertFalse(call(a, "click", x=100, y=100)["result"].get("isError"))
+        self.assertEqual(self.control.driver.log[0], ("down", "left", (160, 160)))
+        self.assertFalse(call(b, "click", x=100, y=100)["result"].get("isError"))
+        self.assertEqual(self.control.driver.log[2], ("down", "left", (1100, 300)))
+        self.control.switch(False)
+        self.assertTrue(call(a, "screenshot")["result"]["isError"])
+        self.control.switch(True)
+        for client in (a, b):
+            self.assertTrue(call(client, "click", x=100, y=100)["result"]["isError"])
+        self.assertEqual(len(self.control.driver.log), 4)
+
+    def test_separate_connector_processes_use_independent_coordinates(self):
+        self.control.switch(True)
+        server = make_server(self.control, "secret")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "server.json").write_text(json.dumps(
+                {"port": server.server_address[1], "token": "secret"}))
+            env = {**os.environ, "AGENT_DESKTOP_HOME": folder}
+            command = [sys.executable, "-B", str(Path(connect.__file__).resolve())]
+            clients = [subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, env=env) for _ in range(2)]
+            try:
+                def call(client, name, **args):
+                    client.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": name, "arguments": args}}).encode() + b"\n")
+                    client.stdin.flush()
+                    replies = Queue()
+                    def read_reply():
+                        while line := client.stdout.readline():
+                            response = json.loads(line)
+                            if response.get("id") == 1:
+                                replies.put(response)
+                                return
+                        replies.put(None)
+                    threading.Thread(target=read_reply, daemon=True).start()
+                    try:
+                        response = replies.get(timeout=10)
+                    except Empty:
+                        self.fail("Connector did not respond within 10 seconds")
+                    self.assertIsNotNone(response, "Connector closed without a response")
+                    return response["result"]
+
+                a, b = clients
+                self.assertFalse(call(a, "screenshot").get("isError"))
+                self.assertFalse(call(b, "screenshot", area="window").get("isError"))
+                self.assertFalse(call(a, "click", x=100, y=100).get("isError"))
+                self.assertEqual(self.control.driver.log[0], ("down", "left", (160, 160)))
+                self.assertFalse(call(b, "click", x=100, y=100).get("isError"))
+                self.assertEqual(self.control.driver.log[2], ("down", "left", (1100, 300)))
+            finally:
+                for client in clients:
+                    client.terminate()
+                    client.communicate(timeout=5)
+
+    def test_idle_client_views_are_bounded_and_eviction_needs_a_new_picture(self):
+        self.control.switch(True)
+        with patch.object(controller, "MAX_CLIENT_VIEWS", 2):
+            for client in ("a", "b", "c"):
+                self.control.run("screenshot", {}, client)
+            self.assertEqual(len(self.control._client_views), 2)
+            with self.assertRaises(Refused):
+                self.control.run("click", {"x": 100, "y": 100}, "a")
+            self.assertEqual(self.control.driver.log, [])
 
     def test_the_server_needs_the_token_and_no_browser(self):
         server = make_server(self.control, "secret")

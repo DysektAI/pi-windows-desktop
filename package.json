@@ -48,6 +48,8 @@
     "README.md"
   ],
   "overrides": {
-    "standardwebhooks": "1.1.1"
+    "standardwebhooks": "1.1.1",
+    "minimatch": "11.0.31",
+    "@isaacs/nonrecursive-glob-match": "1.1.14"
   }
 }

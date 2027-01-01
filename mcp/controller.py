@@ -25,6 +25,7 @@ KEY_DELAY = 0.015
 MAX_STEPS = 30
 MAX_TIME = 60  # Seconds after which no further step starts. Clients give up on a call after about two minutes.
 MAX_TEXT = 2000  # About a minute of typing, well inside the time clients wait.
+MAX_CLIENT_VIEWS = 128  # Bound idle client state; evicted clients take a fresh screenshot.
 KEEP_FILES = 50  # Chats show these pictures from disk, so they outlive the action.
 TOUCH = 6  # Pixels the pointer may be off before it counts as you moving it.
 
@@ -119,7 +120,8 @@ class Controller:
         self.read = read  # Gives the controls of windows. See reader.py.
         self._on = threading.Event()
         self._busy = threading.Lock()
-        self._views = {}  # monitor -> geometry of the last picture the agent got
+        self._client_views = {}  # (switch epoch, connector ID) -> monitor geometry
+        self._views = {}  # Geometry of the current serialized call only.
         self._taken = {}  # The same for pictures of the running call, which the agent has not seen yet.
         self._left = None  # Where the agent last put the pointer.
         self._epoch = 0  # Changes with every switch, so an action never survives off and on again.
@@ -132,11 +134,12 @@ class Controller:
 
     def switch(self, on):
         self._epoch += 1
+        # Replace, rather than mutate, to isolate a call already running.
+        self._client_views = {}
         if on:
             self._on.set()
         else:
             self._on.clear()
-            self._views = {}
 
     def _check(self, epoch):
         if not self.on or epoch != self._epoch:
@@ -144,19 +147,28 @@ class Controller:
 
     # ── entry point ─────────────────────────────────────────────────────────
 
-    def run(self, tool, args):
+    def run(self, tool, args, client_id=None):
         """Returns a list of MCP content items."""
         self._known(tool, args)
         epoch = self._epoch  # Before waiting: the switch may change while an earlier action runs.
         if not self.on:
             raise Refused(OFF)
         with self._busy:
+            self._check(epoch)
+            views = self._client_views
+            key = (epoch, client_id)
+            self._views = dict(views.get(key, {}))
             self._taken = {}
             try:
                 content = self._perform(tool, args, epoch)
                 self._check(epoch)
                 # Only now: positions in this call were read from the picture before it.
-                self._views.update(self._taken)
+                if self._taken or key in views:
+                    self._views.update(self._taken)
+                    views.pop(key, None)
+                    views[key] = self._views
+                    if len(views) > MAX_CLIENT_VIEWS:
+                        del views[next(iter(views))]
                 return content
             finally:
                 self.show("done", None, "")

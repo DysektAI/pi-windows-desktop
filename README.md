@@ -36,7 +36,9 @@ and use its `requirements.txt`. Start a new Pi session or run `/reload` afterwar
 ## Desktop server for any agent
 
 `mcp/` holds a small Windows app that gives every MCP client the same desktop tools: T3 Code,
-Codex, Claude and others. One app runs, however many clients connect.
+Codex, Claude and others. One app runs, however many clients connect. Each connector keeps
+its own screenshot coordinates, so another agent cannot change where its next click will land.
+When updating the app, restart any connected clients to use the updated connector.
 
 - **One switch.** The Agents button on your screen, or Ctrl+Alt+End, turns access on or off. Off
   means agents can neither look nor control. On means both, and the server never asks again.

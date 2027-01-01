@@ -7,12 +7,15 @@ import http.client
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import time
 
 HOME = Path(os.environ.get("AGENT_DESKTOP_HOME") or Path.home() / ".agent-desktop")
 APP = Path(__file__).resolve().with_name("app.py")
+# One identity per connector process, not a permission or a credential.
+CLIENT_ID = secrets.token_hex(16)
 # Some clients, such as T3 Code, keep the tool list for hours and would miss an update of the app.
 # Sent once per run, after the first use, so the next session asks again.
 CHANGED = b'{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'
@@ -28,7 +31,7 @@ def send(body, timeout=300):
     link = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         link.connect()
-        link.request("POST", "/mcp", body, {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        link.request("POST", "/mcp", body, {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "X-Desktop-Client": CLIENT_ID})
         reply = link.getresponse()
         data = reply.read()
         if reply.status == 403:

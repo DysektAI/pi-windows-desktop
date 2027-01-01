@@ -3,6 +3,7 @@
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import re
 
 from protocol import handle
 
@@ -44,7 +45,14 @@ def make_server(controller, token, port=0):
                 message = json.loads(self.rfile.read(int(length)))
             except ValueError:
                 return self._reply(400)
-            reply = handle(controller, message)
+            # A connector identifies its own screenshot coordinate space. This header
+            # cannot grant access; the token and shared switch still govern every action.
+            client_id = self.headers.get("X-Desktop-Client", "")
+            if isinstance(message, dict) and "id" in message and message.get("method") == "tools/call":
+                if not re.fullmatch(r"[0-9a-f]{32}", client_id):
+                    return self._reply(200, json.dumps({"jsonrpc": "2.0", "id": message.get("id"),
+                        "error": {"code": -32602, "message": "Desktop connector is missing its session ID. Restart the updated connect.py."}}).encode())
+            reply = handle(controller, message, client_id or None)
             self._reply(202) if reply is None else self._reply(200, json.dumps(reply).encode())
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
