@@ -3,6 +3,8 @@
 Uses only the standard library and stays small, because every client runs its own copy.
 """
 
+import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -21,6 +23,21 @@ CLIENT_ID = secrets.token_hex(16)
 CHANGED = b'{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'
 
 
+def proof(token, nonce):
+    """What only a holder of the token can answer to this nonce. It does not give the token away."""
+    return hmac.new(token.encode(), f"agent-desktop hello {nonce}".encode(), hashlib.sha256).hexdigest()
+
+
+def greet(link, token):
+    """Raises OSError unless the app itself answers: after a crash, another program may have taken its port."""
+    nonce = secrets.token_hex(32)
+    link.request("GET", "/hello", headers={"X-Desktop-Nonce": nonce})
+    reply = link.getresponse()
+    answer = reply.read(65)
+    if reply.status != 200 or not hmac.compare_digest(answer, proof(token, nonce).encode()):
+        raise ConnectionRefusedError("server.json is from an earlier run")
+
+
 def send(body, timeout=300):
     """Returns the reply bytes, b'' for a notification. Raises OSError if the app is not there."""
     try:
@@ -31,6 +48,8 @@ def send(body, timeout=300):
     link = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         link.connect()
+        link.auto_open = 0  # Never reconnect by itself: only this connection is proved to reach the app.
+        greet(link, token)
         link.request("POST", "/mcp", body, {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "X-Desktop-Client": CLIENT_ID})
         reply = link.getresponse()
         data = reply.read()
